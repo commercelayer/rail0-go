@@ -16,8 +16,9 @@
 #     noreply address) one of its commits; GitHub's own web-flow committer is not a
 #     person and is left out;
 #   - opening, or authoring, committing or co-authoring a commit of, a pull request
-#     merged into a milestone/* branch that one of its commits comes from (a squash
-#     merge hides the original commits; this finds them again).
+#     merged into the milestone (release/milestone, or milestone/* until the rename)
+#     that one of its commits comes from (a squash merge hides the original commits;
+#     this finds them again).
 #
 # Prints key=value lines on stdout: author, head, contributors (space-separated,
 # lowercase), approvers (space-separated, empty when nobody qualifies). Exit 0 when the
@@ -73,10 +74,11 @@ all="$(
   {
     echo "$author"
     logins_of "$pr"
-    # Pull requests merged into a milestone/* branch that the release commits come from.
+    # Pull requests merged into the milestone (release/milestone, or milestone/* until the
+    # rename) that the release commits come from.
     for sha in $(commits_of "$pr" | cut -d "$us" -f1); do
       gh api "repos/$repo/commits/$sha/pulls" \
-        --jq '.[] | select(.merged_at != null and (.base.ref | startswith("milestone/"))) | .number'
+        --jq '.[] | select(.merged_at != null and (.base.ref == "release/milestone" or (.base.ref | startswith("milestone/")))) | .number'
     done | sort -u | while read -r n; do
       [ "$n" = "$pr" ] && continue
       gh api "repos/$repo/pulls/$n" --jq .user.login

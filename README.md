@@ -1525,14 +1525,14 @@ go build ./...
 A release is an approved pull request: merging it is what tags the module.
 
 **Pull requests do not target `main` one by one: they go into a milestone.** The next
-release has a GitHub milestone ("Next release") and a branch, `milestone/next`, cut from
-`main` (milestone branches always start with `milestone/`). Change pull requests target `milestone/next` and carry the milestone; CI runs on
+release has a GitHub milestone ("Next release") and a branch, `release/milestone` (named `milestone/next` until the
+rename), cut from `main`. Change pull requests target `release/milestone` and carry the milestone; CI runs on
 them, and the developer merges into the branch only what is meant to ship. One pull
-request, `milestone/next` → `main`, carries the release, so a single approval covers the
-whole milestone. Run `bin/release-prepare` on `milestone/next` (clean, pushed, containing
+request, `release/milestone` → `main`, carries the release, so a single approval covers the
+whole milestone. Run `bin/release-prepare` on `release/milestone` (clean, pushed, containing
 `origin/main`, its pull request into `main` open): the pull requests merged into the
 branch decide the version and fill the notes, together with anything merged on `main`
-since the last tag. After the release merges, delete `milestone/next`, cut it again from
+since the last tag. After the release merges, delete `release/milestone`, cut it again from
 `main` and move the open milestone's pull requests onto it.
 
 **The release pull request says what it releases.** Two things, both checked or written
