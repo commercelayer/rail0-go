@@ -107,8 +107,8 @@ tags and announces it.
                    and change nothing (no commit, no branch, no push)
 
 Preconditions: clean tree, gh signed in, and either main in sync with origin/main, or
-a branch in sync with its origin copy, containing origin/main, with an open pull
-request into main.
+a branch in sync with its origin copy, containing origin/main (main may also hold the
+merge commits of the branch's own earlier releases), with an open pull request into main.
 EOF
 }
 
@@ -223,9 +223,23 @@ if [ "$skip_git_checks" = 0 ]; then
     [ "$(git rev-parse HEAD)" = "$(git rev-parse "origin/$branch")" ] ||
       die "$branch is not in sync with origin/$branch (push or pull it first)"
     # The version is computed above what main holds: a branch behind main would bump from
-    # a stale base and could collide with a release main already made.
-    git merge-base --is-ancestor origin/main HEAD ||
-      die "$branch does not contain origin/main: merge main into it first (git merge origin/main)"
+    # a stale base and could collide with a release main already made. Not behind, though,
+    # when what main has beyond the branch is only the merge commits of the branch's own
+    # earlier releases (a merge commit whose second parent the branch already holds): a
+    # release pull request is merged with a merge commit, which lands on main alone, and the
+    # milestone carries on without it, as gateway, indexer and admin do.
+    behind=""
+    for c in $(git rev-list origin/main --not HEAD); do
+      second="$(git rev-list --parents -n 1 "$c" | awk '{ print $3 }')"
+      if [ -n "$second" ] && git merge-base --is-ancestor "$second" HEAD; then
+        continue # the merge of an earlier release of this branch
+      fi
+      behind="$behind
+    $(git show -s --format='%h %s' "$c")"
+    done
+    [ -z "$behind" ] ||
+      die "$branch does not contain origin/main, which has more than the merges of its earlier releases:$behind
+  Merge main into it first (git merge origin/main)."
     if [ "$gh_ok" = 1 ]; then
       pr_line="$(gh pr view "$branch" --json number,state,baseRefName \
         --jq '[.number, .state, .baseRefName] | @tsv' 2>/dev/null || true)"

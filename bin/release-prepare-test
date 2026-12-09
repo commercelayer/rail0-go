@@ -352,6 +352,24 @@ expect_contains "milestone: the title follows what decides the version" "$out" "
 # Text inside the release block does not count: only what is above it.
 expect_contains "summary: the block alone is no summary" \
   "$(FAKE_PR_BODY=$'<!-- release:start -->\nold block\n<!-- release:end -->' run --dry-run)" "pull request #60 has no summary"
+# The release pull request is merged into main with a merge commit, which lands on main
+# alone: the milestone carries on without it, and its next run is not refused for that.
+git switch --quiet main
+git merge --quiet --no-ff release/milestone -m "Merge pull request #60 from example/release/milestone" -m "$milestone_title"
+git tag "v$bx.1.0" && git push --quiet origin main "v$bx.1.0"
+git switch --quiet release/milestone
+merge_into 54 "fix(api): after the release"
+git push --quiet origin release/milestone
+out="$(run --dry-run)"
+expect_absent "milestone: main ahead by the release merge alone is accepted" "$out" "does not contain origin/main"
+expect_contains "milestone: after a release, only what came since counts" "$out" "-> v$bx.1.1"
+expect_absent "milestone: the released pull requests are not listed again" "$out" "per-environment settings (#51)"
+# Anything else main holds still has to be merged in first.
+git switch --quiet main
+git commit --quiet --allow-empty -m "fix: straight on main (#55)" && git push --quiet origin main
+git switch --quiet release/milestone
+expect_contains "milestone: main ahead by anything else is refused" "$(run --dry-run || true)" "does not contain origin/main"
+
 unset FAKE_PR FAKE_PR_TITLE FAKE_PR_BODY FAKE_PR_EDITED
 git switch --quiet main
 
