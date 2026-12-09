@@ -1531,8 +1531,11 @@ request, `release/milestone` → `main`, carries the release, so a single approv
 whole milestone. Run `bin/release-prepare` on `release/milestone` (clean, pushed, containing
 `origin/main`, its pull request into `main` open): the pull requests merged into the
 branch decide the version and fill the notes, together with anything merged on `main`
-since the last tag. After the release merges, delete `release/milestone`, cut it again from
-`main` and move the open milestone's pull requests onto it.
+since the last tag. The release pull request is merged with a merge commit and
+`release/milestone` is kept (never deleted: that would close the pull requests targeting
+it). After the release, bring `main` into `release/milestone` with a pull request (it is a
+fast-forward: `main` only adds the release's merge commit), since `bin/release-prepare`
+refuses a milestone that does not contain `origin/main`.
 
 **The release pull request says what it releases.** Two things, both checked or written
 by `bin/release-prepare`:
