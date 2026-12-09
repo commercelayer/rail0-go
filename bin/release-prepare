@@ -12,8 +12,7 @@
 #   - on a feature branch with an open pull request: bumps the version ON that branch and
 #     writes the notes into that pull request, so ONE approval covers the change and its
 #     release;
-#   - on a milestone branch (release/milestone, the usual way; milestone/next until the
-#     rename): change pull requests target it
+#   - on a milestone branch (release/milestone, the usual way): change pull requests target it
 #     and are merged into it by the developer, and its ONE pull request into main is the
 #     release. The pull requests merged into it decide the version, fill the notes and give
 #     the pull request its title ("Release vX.Y.Z: <what decided the version> and N more").

@@ -286,7 +286,7 @@ git switch --quiet main
 # --- milestone branch: the pull requests merged into it are the release ---------------
 # The feature branch above was never merged; main still sits at the last tag plus #43.
 retag "v$bx.0.2"
-git switch --quiet -c milestone/next
+git switch --quiet -c release/milestone
 merge_into() { # NUMBER TITLE  (a pull request merged into the current branch)
   local here
   here="$(git symbolic-ref --short HEAD)"
@@ -297,7 +297,7 @@ merge_into() { # NUMBER TITLE  (a pull request merged into the current branch)
 }
 merge_into 50 "fix(keys): a clearer error"
 merge_into 51 "feat(config): per-environment settings"
-git push --quiet -u origin milestone/next
+git push --quiet -u origin release/milestone
 export FAKE_PR=$'60\tOPEN\tmain' FAKE_PR_TITLE="Next release" FAKE_PR_EDITED="$TMP/milestone.md"
 export FAKE_PR_BODY=$'Milestone: Next release.'
 out="$(run --dry-run)"
@@ -313,7 +313,7 @@ expect_contains "milestone: dry run shows the title it writes" "$out" "PR title:
 # The pull request needs a summary above the release block: nothing, only a comment, or
 # the placeholder these pull requests used to be opened with, is none. A dry run warns; a
 # real run refuses before it commits or pushes anything.
-before_refusals="$(git rev-parse origin/milestone/next)"
+before_refusals="$(git rev-parse origin/release/milestone)"
 for body in "" "<!-- to be written -->" "Filled in by bin/release-prepare."; do
   out="$(FAKE_PR_BODY="$body" run --dry-run)"
   expect_contains "milestone: dry run warns about no summary ('$body')" "$out" "pull request #60 has no summary"
@@ -322,8 +322,8 @@ for body in "" "<!-- to be written -->" "Filled in by bin/release-prepare."; do
   expect_contains "milestone: real run refuses without a summary ('$body')" "$out" "pull request #60 has no summary"
   expect_absent "milestone: and says nothing was released ('$body')" "$out" "now releases"
 done
-git fetch --quiet origin milestone/next
-[ "$(git rev-parse origin/milestone/next)" = "$before_refusals" ] && [ "$(git rev-parse HEAD)" = "$before_refusals" ] &&
+git fetch --quiet origin release/milestone
+[ "$(git rev-parse origin/release/milestone)" = "$before_refusals" ] && [ "$(git rev-parse HEAD)" = "$before_refusals" ] &&
   [ ! -e "$FAKE_PR_EDITED" ] &&
   pass "milestone: a refusal commits nothing, pushes nothing, edits nothing" ||
   fail "milestone: a refusal left something behind"
@@ -345,7 +345,7 @@ expect_absent "milestone: the bump commit is not a change" "$(cat "$FAKE_PR_EDIT
 # level does not (the first by number stays), and the count follows what is merged.
 merge_into 53 "feat(api)!: a renamed call"
 merge_into 52 "feat!: an earlier breaking change"
-git push --quiet origin milestone/next
+git push --quiet origin release/milestone
 out="$(run --dry-run)"
 expect_contains "milestone: the title follows what decides the version" "$out" "PR title: Release v$((bx + 1)).0.0: an earlier breaking change and 3 more"
 
