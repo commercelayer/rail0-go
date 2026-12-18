@@ -1571,7 +1571,9 @@ by `bin/release-prepare`:
    notes go into its description between `<!-- release:start -->` markers — the text above
    them is kept. Re-run it after new commits or a merge of `main`: it refreshes the version
    and the notes instead of bumping twice. One approval then covers the change and its
-   release.
+   release. The `New release version` check ([`.github/workflows/release-version.yml`](.github/workflows/release-version.yml))
+   stays red on the pull request until it carries a version greater than the latest
+   `vX.Y.Z` tag, so a release pull request cannot look ready without its version.
 2. Review the pull request (edit the notes in its body if needed), approve and merge it.
    The approval must come from a reviewer **who neither opened the pull request nor wrote
    any of its changes** (its commits, co-authored commits, and the pull requests merged
