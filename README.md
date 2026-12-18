@@ -1525,15 +1525,18 @@ go build ./...
 A release is an approved pull request: merging it is what tags the module.
 
 **Pull requests do not target `main` one by one: they go into a milestone.** The next
-release has a GitHub milestone ("Next release") and a branch, `milestone/next`, cut from
-`main` (milestone branches always start with `milestone/`). Change pull requests target `milestone/next` and carry the milestone; CI runs on
+release has a GitHub milestone ("Next release") and a branch, `release/milestone`, cut from `main`. Change pull requests target `release/milestone` and carry the milestone; CI runs on
 them, and the developer merges into the branch only what is meant to ship. One pull
-request, `milestone/next` → `main`, carries the release, so a single approval covers the
-whole milestone. Run `bin/release-prepare` on `milestone/next` (clean, pushed, containing
-`origin/main`, its pull request into `main` open): the pull requests merged into the
+request, `release/milestone` → `main`, carries the release, so a single approval covers the
+whole milestone. Run `bin/release-prepare` on `release/milestone` (clean, pushed, containing
+`origin/main` but for the merges of its earlier releases, its pull request into `main`
+open): the pull requests merged into the
 branch decide the version and fill the notes, together with anything merged on `main`
-since the last tag. After the release merges, delete `milestone/next`, cut it again from
-`main` and move the open milestone's pull requests onto it.
+since the last tag. The release pull request is merged with a merge commit and
+`release/milestone` is kept (never deleted: that would close the pull requests targeting
+it). The release's merge commit lands on `main` only, and the milestone carries on
+without it: `bin/release-prepare` accepts a `main` ahead of the milestone by the merges of
+its own earlier releases, and refuses anything else `main` holds (merge `main` in first).
 
 **The release pull request says what it releases.** Two things, both checked or written
 by `bin/release-prepare`:
