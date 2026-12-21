@@ -151,13 +151,13 @@ func TestPaymentMethods_ByAccount(t *testing.T) {
 	mt := &mockTransport{t: t}
 	mt.push(jsonResp(200, []any{
 		map[string]any{
-			"id": "w_1", "address": "0xpayee1", "active": true,
+			"address": "0xpayee1", "label": "Main", "active": true,
 			"tokens": []any{
 				map[string]any{"active": true, "default": true, "token": map[string]any{"symbol": "USDC", "chain_id": 8453, "address": "0xusdc"}},
 			},
 		},
 		map[string]any{
-			"id": "w_2", "address": "0xpayee2", "active": true, "tokens": []any{},
+			"address": "0xpayee2", "active": true, "tokens": []any{},
 		},
 	}))
 	client := newMockClient(t, mt)
@@ -172,7 +172,7 @@ func TestPaymentMethods_ByAccount(t *testing.T) {
 	if len(wallets) != 2 {
 		t.Fatalf("wallets: got %+v", wallets)
 	}
-	if wallets[0].Address != "0xpayee1" || len(wallets[0].Tokens) != 1 || wallets[0].Tokens[0].Token.Symbol != "USDC" || wallets[0].Tokens[0].Token.ChainID != 8453 {
+	if wallets[0].Address != "0xpayee1" || wallets[0].Label != "Main" || len(wallets[0].Tokens) != 1 || wallets[0].Tokens[0].Token.Symbol != "USDC" || wallets[0].Tokens[0].Token.ChainID != 8453 {
 		t.Errorf("wallet[0]: %+v", wallets[0])
 	}
 }
@@ -181,7 +181,7 @@ func TestPaymentMethods_ByAccount(t *testing.T) {
 func TestPaymentMethods_ByAddress(t *testing.T) {
 	mt := &mockTransport{t: t}
 	mt.push(jsonResp(200, []any{
-		map[string]any{"id": "w_1", "address": "0xabc", "active": true, "tokens": []any{}},
+		map[string]any{"address": "0xabc", "active": true, "tokens": []any{}},
 	}))
 	client := newMockClient(t, mt)
 

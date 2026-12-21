@@ -171,6 +171,9 @@ var schemaTypeOverride = map[string]map[string]string{
 		"decimals": "*int",
 	},
 	"Transaction": {
+		// oneOf[$ref RefundReason, null] in the spec, which goType reads as `any`. A
+		// RefundReason code, or "" on every other operation and on a refund with none.
+		"refund_reason":    "string",
 		"amount":           "Uint256String",
 		"transaction_hash": "*Bytes32",
 		"block_number":     "*int",
@@ -181,6 +184,11 @@ var schemaTypeOverride = map[string]map[string]string{
 		// schemas are skipped below and surface as the Topic* string constants, so a
 		// named element type would be undefined.
 		"topics": "[]string",
+	},
+	"Event": {
+		// string for the reason Webhook.topics is []string: the WebhookTopic enum
+		// schema is skipped and surfaces as the Topic* string constants.
+		"topic": "string",
 	},
 	"BlockchainSettlement": {
 		// Null below the gateway's minimum sample (gateway #365); a pointer keeps

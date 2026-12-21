@@ -107,6 +107,7 @@ var errorHints = map[string]string{
 	// own exact statement; reusing one flow's message for another is refused.
 	"siwe_purpose_mismatch": "the signed message's statement is for a different flow — build the message with this endpoint's own statement (login, wallet registration, claim and revoke-all each have one) and sign again",
 	"nonce_used":            "that sign-in nonce was already consumed — request a fresh nonce and sign again (each is single-use)",
+	"nonce_conflict":        "another transaction of the wallet holds this nonce — prepare the operation again to get a fresh one",
 	// The catalogue text names a bad recovery byte too: a v of 0/1 where 27/28 is
 	// expected (or the reverse), not only a truncated or malformed signature.
 	"invalid_signature": "the signature could not be recovered — it must be 65 bytes (0x + r || s || v, 130 hex chars) with a valid recovery byte v; PackSignature builds that shape",
@@ -213,6 +214,10 @@ var errorHints = map[string]string{
 	"insufficient_balance":             "the wallet holds less than the payout after the reserves kept back (refund reserve, and gas reserve on a native-gas chain) — the error detail names what is available; KeepRefundReserve / KeepGasReserve false opt out of one",
 	"minimum_required":                 "state the venue's deposit minimum: min_amount in base units from its deposit page, or no_minimum: true when the venue has none — min_amount may not be blank",
 	"minimum_conflict":                 "send min_amount OR no_minimum: true, not both",
+	"unknown_refund_reason":            "reason must be a refund-reason code (requested_by_customer, order_cancelled, returned, out_of_stock, duplicate, fraudulent, other)",
+	"invalid_refund_note":              "the refund note is over 255 characters — shorten it",
+	"invalid_email_notifications":      "email_notifications names a topic that is not emailed — choose from the account's EmailNotificationOptions.Available",
+	"minimum_too_high":                 "min_amount is above the gateway's ceiling for a venue minimum (100 units of the token; the error detail names it) — a venue minimum is a small figure, so check the deposit page again, and min_amount is base units, not a decimal",
 	"payout_below_minimum":             "the amount is below the destination's minimum deposit — send at least min_amount, or prepare again if the minimum was raised after this payout was prepared",
 	"payout_destination_unverified":    "the destination is not verified yet — send the proof (purpose proof), wait for the venue to credit it, then confirm the destination",
 	"payout_destination_disabled":      "the destination is disabled — re-enable it (Update with Active=true) or use another one",
