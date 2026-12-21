@@ -118,6 +118,8 @@ func TestDescribeErrorCoversTheGatewayCodes(t *testing.T) {
 		"webhook_limit_reached", "queue_unavailable", "invalid_signature",
 		"siwe_purpose_mismatch", "transaction_mismatch", "nonce_used",
 		"signing_payload_unavailable", "invalid_sort",
+		// payout destination minimum ceiling (PAYOUT_MIN_AMOUNT_MAX)
+		"minimum_too_high",
 	} {
 		if DescribeError(code) == "" {
 			t.Errorf("expected a hint for %s", code)

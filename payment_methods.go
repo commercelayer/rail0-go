@@ -13,7 +13,10 @@ import (
 //
 // This is the public counterpart to the account-scoped WalletsService (which is
 // behind SIWE): it never exposes operational/internal wallet fields, only the
-// active wallets and their active token holdings.
+// active wallets and their active token holdings. Each entry is a
+// PaymentMethodWallet: address, label, active and tokens — no wallet id (a
+// payment names its payee by address) and no switch-off details (only active
+// wallets are listed).
 type PaymentMethodsService struct {
 	http *httpClient
 }
@@ -28,10 +31,12 @@ type PaymentMethodsQuery struct {
 }
 
 // List returns the merchant's active wallets, each with its active token
-// holdings nested under Tokens (WalletWithTokens) — the same wallet-centric
-// shape as WalletsService.List, but public and scoped by the query rather than
-// an account path. An unknown account/address yields an empty slice. No JWT.
-func (s *PaymentMethodsService) List(ctx context.Context, query PaymentMethodsQuery) ([]WalletWithTokens, error) {
+// holdings nested under Tokens (PaymentMethodWallet) — wallet-centric like
+// WalletsService.List, but public, scoped by the query rather than an account
+// path, and without the wallet id or DeactivatedBy. To pay, take a wallet's
+// Address as the payee and a holding's Token (symbol or address, and chain id).
+// An unknown account/address yields an empty slice. No JWT.
+func (s *PaymentMethodsService) List(ctx context.Context, query PaymentMethodsQuery) ([]PaymentMethodWallet, error) {
 	q := url.Values{}
 	if query.AccountID != "" {
 		q.Set("account_id", query.AccountID)
@@ -45,7 +50,7 @@ func (s *PaymentMethodsService) List(ctx context.Context, query PaymentMethodsQu
 	}
 	// The endpoint returns a bare JSON array (no pagination envelope or headers),
 	// scoped to a single merchant/wallet, so a plain GET into the slice suffices.
-	var out []WalletWithTokens
+	var out []PaymentMethodWallet
 	if err := s.http.get(ctx, path, &out); err != nil {
 		return nil, err
 	}

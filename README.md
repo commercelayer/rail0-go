@@ -355,8 +355,9 @@ Public, buyer-facing discovery of a merchant's accepted payment methods — a
 payer that only knows the merchant can list the active wallet/token combinations
 it accepts, without holding the merchant's session. Provide **exactly one** of
 `AccountID` (all the merchant's active wallets) or `Address` (just that one
-wallet); it returns `[]rail0.WalletWithTokens` (only active wallets and active
-holdings). No JWT required.
+wallet); it returns `[]rail0.PaymentMethodWallet` (only active wallets and active
+holdings): `Address`, `Label`, `Active` and `Tokens` — no wallet id (a payment names its
+payee by address) and no `DeactivatedBy`. No JWT required.
 
 ```go
 // By merchant account id — all the merchant's active wallets.
@@ -885,6 +886,12 @@ any request: neither, or a `MinAmount` pointing to `""`, returns
 `rail0.ErrPayoutMinimumConflict` (`422 minimum_conflict`). The destination reports it as
 `MinAmount` / `NoMinimum`; both empty means a destination registered before the minimum
 was asked, which still works and can be completed with `Update`.
+
+A venue minimum is a small figure, so the gateway caps it: `MinAmount` may be at most
+**100 units of the token** (`100000000` base units for a 6-decimal stablecoin), on `Create`
+and on `Update`. Above it the answer is `422 minimum_too_high`, and the detail names the
+ceiling in the token (`min_amount may be at most 100 USDC for a payout destination.`).
+The ceiling keeps the proof transfer small, since the proof is raised to the minimum.
 
 ### 2. Prove the address, then confirm it
 

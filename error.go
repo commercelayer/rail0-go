@@ -213,6 +213,7 @@ var errorHints = map[string]string{
 	"insufficient_balance":             "the wallet holds less than the payout after the reserves kept back (refund reserve, and gas reserve on a native-gas chain) — the error detail names what is available; KeepRefundReserve / KeepGasReserve false opt out of one",
 	"minimum_required":                 "state the venue's deposit minimum: min_amount in base units from its deposit page, or no_minimum: true when the venue has none — min_amount may not be blank",
 	"minimum_conflict":                 "send min_amount OR no_minimum: true, not both",
+	"minimum_too_high":                 "min_amount is above the gateway's ceiling for a venue minimum (100 units of the token; the error detail names it) — a venue minimum is a small figure, so check the deposit page again, and min_amount is base units, not a decimal",
 	"payout_below_minimum":             "the amount is below the destination's minimum deposit — send at least min_amount, or prepare again if the minimum was raised after this payout was prepared",
 	"payout_destination_unverified":    "the destination is not verified yet — send the proof (purpose proof), wait for the venue to credit it, then confirm the destination",
 	"payout_destination_disabled":      "the destination is disabled — re-enable it (Update with Active=true) or use another one",
