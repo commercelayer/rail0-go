@@ -115,6 +115,30 @@ func (s *AuthService) Logout(ctx context.Context) (*LogoutResponse, error) {
 	return &out, nil
 }
 
+// Revoke revokes a token the caller holds without it being this client's bearer
+// (POST /auth/revoke): the equivalent of Commerce Layer's POST /oauth/revoke
+// (RFC 7009). The token itself is the proof, so no session is needed, and the
+// token on this client's transport, if any, is left alone — unlike Logout, which
+// ends the bearer and clears it.
+//
+// It is for a token kept elsewhere (a script, a backend, another machine, a log)
+// that Logout cannot reach. The effect is a logout with that token: it is refused
+// 401 token_revoked from then on, and a write-mode token also ends the session it
+// was minted from.
+//
+// It returns nil for an expired, malformed, foreign or already-revoked token too:
+// there is nothing to revoke, and one answer keeps the route from telling which
+// tokens are live. The error worth handling is an *APIError with Code
+// "token_store_unavailable" (503): the denylist could not be written, so the token
+// is STILL USABLE until its exp — retry.
+func (s *AuthService) Revoke(ctx context.Context, token string) error {
+	body := struct {
+		Token string `json:"token"`
+	}{Token: token}
+	var out struct{}
+	return s.http.post(ctx, "/auth/revoke", body, &out)
+}
+
 // RevokeAll ends EVERY session of the address controlled by privateKey
 // (POST /auth/revoke_all).
 //
