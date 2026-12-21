@@ -523,7 +523,10 @@ func (s *PaymentsService) Release(ctx context.Context, paymentID Bytes32, params
 // Phase 1: pass req with only Amount set → the returned Transaction's
 // SigningPayload holds the EIP-3009 typed data for the payee to sign.
 // Phase 2: pass req with Amount + Signature set → the returned Transaction has
-// UnsignedTransaction populated, ready to sign and Submit.
+// UnsignedTransaction populated, ready to sign and Submit. Phase 2 also takes an
+// optional Reason (RefundReason) and Note (≤ 255 characters): off-chain, not
+// signed, visible to both parties, read back as the refund Transaction's
+// RefundReason, RefundReasonDescription and RefundNote.
 //
 // The payment closes as "refunded" only once fully settled (escrow and refundable
 // both drained); a partial refund leaves its status unchanged.

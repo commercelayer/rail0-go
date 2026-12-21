@@ -120,6 +120,8 @@ func TestDescribeErrorCoversTheGatewayCodes(t *testing.T) {
 		"signing_payload_unavailable", "invalid_sort",
 		// payout destination minimum ceiling (PAYOUT_MIN_AMOUNT_MAX)
 		"minimum_too_high",
+		// refund reason/note, email notifications, nonce conflict
+		"unknown_refund_reason", "invalid_refund_note", "invalid_email_notifications", "nonce_conflict",
 	} {
 		if DescribeError(code) == "" {
 			t.Errorf("expected a hint for %s", code)
