@@ -47,6 +47,20 @@ res, err := client.Auth.RevokeAll(ctx, key, "api.rail0.xyz")
 // res.RevokedAll, res.CutoffAt
 ```
 
+`Auth.Revoke(ctx, token)` revokes a token this client does **not** carry — one kept
+by a script, a backend, another machine, or found in a log — like Commerce Layer's
+`POST /oauth/revoke` (RFC 7009). The token itself is the proof, so no session is
+needed, and the client's own token is left alone. The effect is a logout with that
+token (`401 token_revoked` from then on; a write-mode token also ends the session it
+was minted from). It returns `nil` for an expired, malformed, foreign or
+already-revoked token too, so it cannot be used to probe which tokens are live; the
+error to handle is `503 token_store_unavailable`, which means the token is still
+valid — retry.
+
+```go
+err := client.Auth.Revoke(ctx, leakedToken)
+```
+
 ```go
 client := rail0.NewClient(rail0.ClientOptions{BaseURL: "https://api.rail0.xyz"})
 ctx := context.Background()
