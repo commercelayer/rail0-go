@@ -527,6 +527,28 @@ func (s *PayoutsService) Cancel(ctx context.Context, id string) (*Payout, error)
 	return &out, nil
 }
 
+// PayoutSubmitError is returned by SignAndSubmit and PrepareAndSubmit when the SUBMIT
+// failed: the transfer was signed and handed to the gateway, so it may be on its way
+// even though no answer came back (a timeout, a cut connection, a 5xx). Every other
+// error of the two means nothing was signed.
+//
+// PayoutID is what to look at before sending anything again: Payouts.Get says whether
+// the payout is submitted, signed and waiting (Resend it) or still unsigned (the submit
+// never landed). Preparing another one instead pays twice when the first did go out —
+// the gateway refuses that only while the signed payout is still pending.
+//
+// It wraps the cause, so errors.As still finds an *APIError.
+type PayoutSubmitError struct {
+	PayoutID string
+	Err      error
+}
+
+func (e *PayoutSubmitError) Error() string {
+	return fmt.Sprintf("rail0: submit payout %s: %v", e.PayoutID, e.Err)
+}
+
+func (e *PayoutSubmitError) Unwrap() error { return e.Err }
+
 // SignAndSubmit verifies a prepared payout's transfer, signs it with privateKey and
 // submits it (the gateway broadcasts). It is the prepare → verify → sign → submit
 // sequence minus the prepare; PrepareAndSubmit adds that.
@@ -541,7 +563,8 @@ func (s *PayoutsService) Cancel(ctx context.Context, id string) (*Payout, error)
 //
 // A payout that is not "pending", or already Signed, is refused without a request: a
 // signed one is Resend's (its bytes may already be in a mempool). A 502 from Submit
-// leaves the payout pending and signed — Resend it.
+// leaves the payout pending and signed — Resend it. A failed Submit is returned as a
+// *PayoutSubmitError, which names the payout to check.
 func (s *PayoutsService) SignAndSubmit(ctx context.Context, payout *Payout, privateKey []byte) (*Payout, error) {
 	if payout == nil {
 		return nil, errors.New("rail0: SignAndSubmit: payout is nil")
@@ -566,7 +589,11 @@ func (s *PayoutsService) SignAndSubmit(ctx context.Context, payout *Payout, priv
 	if err != nil {
 		return nil, err
 	}
-	return s.Submit(ctx, payout.ID, signed)
+	out, err := s.Submit(ctx, payout.ID, signed)
+	if err != nil {
+		return nil, &PayoutSubmitError{PayoutID: payout.ID, Err: err}
+	}
+	return out, nil
 }
 
 // PrepareAndSubmit prepares a payout or a proof, verifies the transfer, signs it with
@@ -580,8 +607,10 @@ func (s *PayoutsService) SignAndSubmit(ctx context.Context, payout *Payout, priv
 // compute, so for those the payout's own amount is the one checked against the
 // calldata.
 //
-// When anything after the prepare fails, the prepared (unsigned) payout stays pending
-// on the gateway: prepare again (it is replaced) or Cancel it.
+// When anything between the prepare and the submit fails, the prepared (unsigned) payout
+// stays pending on the gateway: prepare again (it is replaced) or Cancel it. When the
+// SUBMIT fails the transfer may have gone out: the error is a *PayoutSubmitError, and
+// calling PrepareAndSubmit again before checking its PayoutID can pay twice.
 func (s *PayoutsService) PrepareAndSubmit(ctx context.Context, req PreparePayoutRequest, privateKey []byte) (*Payout, error) {
 	// Fail on a bad key before the gateway builds anything.
 	if _, err := SignerAddress(privateKey); err != nil {
