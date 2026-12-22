@@ -3,6 +3,7 @@ package rail0
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -190,5 +191,52 @@ func TestAuthVerifyDecodesNameAndTheOperatorGrant(t *testing.T) {
 				t.Errorf("Name = %q, Admin = %v; want %q, %v", res.Name, res.Admin, "Ops", tc.want)
 			}
 		})
+	}
+}
+
+// Revoke sends the token to revoke in the BODY, not as the bearer, and leaves the
+// client's own token alone: the point is revoking a token held elsewhere.
+func TestAuthRevokeSendsTheTokenInTheBodyAndKeepsTheBearer(t *testing.T) {
+	var gotMethod, gotPath, gotAuth string
+	var gotBody map[string]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath, gotAuth = r.Method, r.URL.Path, r.Header.Get("Authorization")
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(ClientOptions{BaseURL: srv.URL, Token: "own-session"})
+	if err := c.Auth.Revoke(context.Background(), "other-token"); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+	if gotMethod != http.MethodPost || gotPath != "/auth/revoke" {
+		t.Errorf("called %s %s, want POST /auth/revoke", gotMethod, gotPath)
+	}
+	if gotBody["token"] != "other-token" {
+		t.Errorf("body token = %q, want the token being revoked", gotBody["token"])
+	}
+
+	_, _ = c.Health.Get(context.Background())
+	if gotAuth != "Bearer own-session" {
+		t.Errorf("Authorization after Revoke = %q, want the client's own token kept", gotAuth)
+	}
+}
+
+// A 503 token_store_unavailable means the token is still valid: it must come back
+// as an error, never as a nil that reads like a successful revocation.
+func TestAuthRevokeSurfacesTokenStoreUnavailable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"code":"token_store_unavailable","title":"Service unavailable","detail":"retry"}`))
+	}))
+	defer srv.Close()
+
+	err := NewClient(ClientOptions{BaseURL: srv.URL}).Auth.Revoke(context.Background(), "t")
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != 503 || apiErr.Code != "token_store_unavailable" {
+		t.Fatalf("err = %v, want *APIError 503 token_store_unavailable", err)
 	}
 }

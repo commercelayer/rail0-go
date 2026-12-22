@@ -64,7 +64,31 @@ type PrepareRequest struct {
 	Amount    string  `json:"amount,omitempty"`
 	Signature string  `json:"signature,omitempty"`
 	From      Address `json:"from,omitempty"`
+	// Reason is refund only, optional: why the refund is made, a RefundReason
+	// (anything else is 422 unknown_refund_reason). Off-chain and not signed;
+	// validated on both phases but stored by phase 2, so send it there.
+	Reason RefundReason `json:"reason,omitempty"`
+	// Note is refund only, optional: a short message to the payer, at most 255
+	// characters (422 invalid_refund_note beyond). Stored by phase 2.
+	Note string `json:"note,omitempty"`
 }
+
+// RefundReason is why a payee refunds a payment: PrepareRequest.Reason on phase 2
+// of RefundPrepare, read back as the refund Transaction's RefundReason. Off-chain,
+// so a plain code (not a bytes32 like a dispute's reason). Codes are additive:
+// show an unknown one as it is.
+type RefundReason string
+
+// The refund reasons the gateway accepts.
+const (
+	RefundReasonRequestedByCustomer RefundReason = "requested_by_customer"
+	RefundReasonOrderCancelled      RefundReason = "order_cancelled"
+	RefundReasonReturned            RefundReason = "returned"
+	RefundReasonOutOfStock          RefundReason = "out_of_stock"
+	RefundReasonDuplicate           RefundReason = "duplicate"
+	RefundReasonFraudulent          RefundReason = "fraudulent"
+	RefundReasonOther               RefundReason = "other"
+)
 
 // SubmitTransactionRequest is the body for POST /payments/{id}/{op}.
 type SubmitTransactionRequest struct {

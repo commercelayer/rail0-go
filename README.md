@@ -47,6 +47,20 @@ res, err := client.Auth.RevokeAll(ctx, key, "api.rail0.xyz")
 // res.RevokedAll, res.CutoffAt
 ```
 
+`Auth.Revoke(ctx, token)` revokes a token this client does **not** carry — one kept
+by a script, a backend, another machine, or found in a log — like Commerce Layer's
+`POST /oauth/revoke` (RFC 7009). The token itself is the proof, so no session is
+needed, and the client's own token is left alone. The effect is a logout with that
+token (`401 token_revoked` from then on; a write-mode token also ends the session it
+was minted from). It returns `nil` for an expired, malformed, foreign or
+already-revoked token too, so it cannot be used to probe which tokens are live; the
+error to handle is `503 token_store_unavailable`, which means the token is still
+valid — retry.
+
+```go
+err := client.Auth.Revoke(ctx, leakedToken)
+```
+
 ```go
 client := rail0.NewClient(rail0.ClientOptions{BaseURL: "https://api.rail0.xyz"})
 ctx := context.Background()
@@ -95,6 +109,7 @@ client := rail0.NewClient(rail0.ClientOptions{
 | `client.Payments` | Full payment lifecycle |
 | `client.Disputes` | Every dispute across the caller's payments (JWT) |
 | `client.Accounts` | The merchant account's own profile: read and update (JWT) |
+| `client.Events` | The account's event feed, polled (`GET /events`, JWT, own account) |
 | `client.Analytics` | Merchant sales analytics (JWT + account) |
 | `client.Webhooks` | Webhook subscription management (JWT) |
 | `client.PayoutDestinations` | Deposit addresses the merchant cashes out to: register, verify, edit, delete, reserves (JWT) |
@@ -355,8 +370,9 @@ Public, buyer-facing discovery of a merchant's accepted payment methods — a
 payer that only knows the merchant can list the active wallet/token combinations
 it accepts, without holding the merchant's session. Provide **exactly one** of
 `AccountID` (all the merchant's active wallets) or `Address` (just that one
-wallet); it returns `[]rail0.WalletWithTokens` (only active wallets and active
-holdings). No JWT required.
+wallet); it returns `[]rail0.PaymentMethodWallet` (only active wallets and active
+holdings): `Address`, `Label`, `Active` and `Tokens` — no wallet id (a payment names its
+payee by address) and no `DeactivatedBy`. No JWT required.
 
 ```go
 // By merchant account id — all the merchant's active wallets.
@@ -477,7 +493,14 @@ client.Payments.Capture(ctx, rail0ID, rail0.SubmitTransactionRequest{SignedTrans
 ph1, _ := client.Payments.RefundPrepare(ctx, rail0ID, rail0.PrepareRequest{Amount: "10.00"})
 want, _ := rail0.PayloadExpectationFor(payment, "10.00")
 sig, _ := rail0.SignSigningPayloadFor(ph1.SigningPayload, key, want)
-ph2, _ := client.Payments.RefundPrepare(ctx, rail0ID, rail0.PrepareRequest{Amount: "10.00", Signature: rail0.PackSignature(sig)})
+// Phase 2 may also say why (a RefundReason; anything else is 422 unknown_refund_reason)
+// and leave the payer a note (at most 255 characters, 422 invalid_refund_note beyond).
+// Both are off-chain, not signed, visible to both parties, and read back on the refund
+// transaction as RefundReason, RefundReasonDescription and RefundNote.
+ph2, _ := client.Payments.RefundPrepare(ctx, rail0ID, rail0.PrepareRequest{
+    Amount: "10.00", Signature: rail0.PackSignature(sig),
+    Reason: rail0.RefundReasonReturned, Note: "Refunded on return of the goods",
+})
 signedBytes, _ = rail0.SignTransactionFor(ph2.UnsignedTransaction, key,
     rail0.TxExpectation{Payment: payment, Operation: "refund", Amount: "10.00"})
 client.Payments.Refund(ctx, rail0ID, rail0.SubmitTransactionRequest{SignedTransaction: signedBytes})
@@ -618,6 +641,16 @@ me, err = client.Accounts.Update(ctx, accountID, rail0.UpdateAccountRequest{Prio
 me, err = client.Accounts.Update(ctx, accountID, rail0.UpdateAccountRequest{
     AuthorizationTTL: rail0.WindowSeconds(2 * 86400),
     RefundTTL:        rail0.WindowDefault(),
+})
+
+// Email notifications: the events emailed to the account's contact address, as webhook
+// topics. Only exceptions are emailed; me.EmailNotificationOptions lists what can be
+// chosen (Available), the default set, and whether the account chose (Custom).
+// EmailTopics(...) sets the list, EmailTopics() with none turns the mail off (sent as
+// []), EmailNotificationsDefault() goes back to the default set (sent as null); nil
+// leaves it alone. A topic outside Available is 422 invalid_email_notifications.
+me, err = client.Accounts.Update(ctx, accountID, rail0.UpdateAccountRequest{
+    EmailNotifications: rail0.EmailTopics("payments.disputed", "payouts.failed"),
 })
 ```
 
@@ -885,6 +918,12 @@ any request: neither, or a `MinAmount` pointing to `""`, returns
 `rail0.ErrPayoutMinimumConflict` (`422 minimum_conflict`). The destination reports it as
 `MinAmount` / `NoMinimum`; both empty means a destination registered before the minimum
 was asked, which still works and can be completed with `Update`.
+
+A venue minimum is a small figure, so the gateway caps it: `MinAmount` may be at most
+**100 units of the token** (`100000000` base units for a 6-decimal stablecoin), on `Create`
+and on `Update`. Above it the answer is `422 minimum_too_high`, and the detail names the
+ceiling in the token (`min_amount may be at most 100 USDC for a payout destination.`).
+The ceiling keeps the proof transfer small, since the proof is raised to the minimum.
 
 ### 2. Prove the address, then confirm it
 
@@ -1277,6 +1316,40 @@ not loaded, a token deleted outright). Fall back to `Tokens.List` then, matching
 the payment's `Token` **together with** its `ChainID` — a token address identifies a
 token only within one chain.
 
+## Events (JWT)
+
+The account's event feed — `GET /events`, own account only: the webhook topics as a list to
+**poll**, whether or not a webhook subscribes to them. Each item (`Event`) is the body a
+webhook delivery of that event POSTs: `ID`, `EmittedAt`, `Topic`, and `Payment` +
+`Transaction`, `Payout` or `PayoutDestination`. The `ID` is the same in every delivery of
+the event, so a client that also takes webhooks dedupes on it.
+
+Pages are **oldest first**. Keep the `ID` of the last event handled and pass it as `After`;
+`Meta.NextCursor` is set when more are waiting (ask again at once with it), empty when
+caught up (ask again later with the last ID). `Since` (ISO-8601) starts a first call
+without the backlog; `Topics` filters. Events are kept 30 days and appear about two
+seconds after they happen.
+
+```go
+after := lastHandledID // "" on the very first run
+for {
+    page, err := client.Events.List(ctx, rail0.ListEventsParams{
+        After:  after,
+        Topics: []string{"payments.captured", "payouts.failed"},
+    })
+    if err != nil {
+        return err
+    }
+    for _, ev := range page.Data {
+        handle(ev)
+        after = ev.ID
+    }
+    if page.Meta.NextCursor == "" {
+        break // caught up: poll again later from `after`
+    }
+}
+```
+
 ## Webhooks (JWT)
 
 One subscription covers a **set** of topics: one shared secret, one circuit breaker,
@@ -1571,7 +1644,9 @@ by `bin/release-prepare`:
    notes go into its description between `<!-- release:start -->` markers — the text above
    them is kept. Re-run it after new commits or a merge of `main`: it refreshes the version
    and the notes instead of bumping twice. One approval then covers the change and its
-   release.
+   release. The `New release version` check ([`.github/workflows/release-version.yml`](.github/workflows/release-version.yml))
+   stays red on the pull request until it carries a version greater than the latest
+   `vX.Y.Z` tag, so a release pull request cannot look ready without its version.
 2. Review the pull request (edit the notes in its body if needed), approve and merge it.
    The approval must come from a reviewer **who neither opened the pull request nor wrote
    any of its changes** (its commits, co-authored commits, and the pull requests merged

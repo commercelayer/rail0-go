@@ -1,0 +1,80 @@
+# Says on every pull request into main, BEFORE it is merged, whether it carries a new
+# release version.
+#
+# A pull request into main is a release: .github/workflows/release.yml tags the version
+# its merge commit carries. Merged without one (bin/release-prepare forgotten), main gets
+# the code and no release follows: release.yml stops (services) or does nothing (SDKs,
+# CLI), and the milestone then has nothing main lacks, so bin/release-prepare refuses to
+# run and the version has to be set by hand in a new pull request. This check fails
+# until the pull request's last commit sets a version that is X.Y.Z, has no tag yet, and
+# is greater than the latest vX.Y.Z tag (staging tags, vX.Y.Z-stg.N, do not count). With
+# no release tag yet, any X.Y.Z but 0.0.0.
+#
+# It informs; it blocks a merge only where the branch rules require it.
+#
+# The version is read from the first of these the repository has: VERSION,
+# package.json ("version"), version.go (const Version), lib/rail0/version.rb (VERSION).
+#
+# Shared, byte for byte, by rail0-gateway, rail0-indexer, rail0-admin, rail0-skill,
+# rail0-cli, rail0-ts, rail0-go and rail0-ruby.
+name: release version
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-version-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  version:
+    name: New release version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0 # the tags
+      - name: The pull request sets a version that is new and greater than the latest release
+        run: |
+          set -euo pipefail
+          if [ -f VERSION ]; then
+            source=VERSION; version="$(tr -d ' \n' <VERSION)"
+          elif [ -f package.json ]; then
+            source=package.json; version="$(jq -r '.version // empty' package.json)"
+          elif [ -f version.go ]; then
+            source=version.go; version="$(sed -n 's/^const Version = "\([^"]*\)".*$/\1/p' version.go | head -n 1)"
+          elif [ -f lib/rail0/version.rb ]; then
+            source=lib/rail0/version.rb; version="$(sed -n 's/^ *VERSION = "\([^"]*\)".*$/\1/p' lib/rail0/version.rb | head -n 1)"
+          else
+            echo "::error::no version file (VERSION, package.json, version.go, lib/rail0/version.rb)"
+            exit 1
+          fi
+
+          fail() {
+            echo "::error title=No new release version::$1 Run bin/release-prepare on the milestone, then push."
+            echo "- $1 Run \`bin/release-prepare\` on the milestone, then push." >>"$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
+            fail "The version in $source is '$version', not X.Y.Z."
+          tag="v$version"
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            fail "$tag is already released: $source still carries the last release's version."
+          fi
+          latest="$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+          if [ -n "$latest" ]; then
+            [ "$(printf '%s\n%s\n' "${latest#v}" "$version" | sort -V | tail -n 1)" = "$version" ] ||
+              fail "$version ($source) is older than the latest release $latest."
+          elif [ "$version" = "0.0.0" ]; then
+            fail "The version in $source is 0.0.0: the first release needs an explicit one (bin/release-prepare 1.0.0)."
+          fi
+
+          echo "::notice::releases $tag (latest release: ${latest:-none})"
+          echo "- Releases \`$tag\` (from $source; latest release: ${latest:-none})." >>"$GITHUB_STEP_SUMMARY"

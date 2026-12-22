@@ -46,8 +46,13 @@ type Account struct {
 	AuthorizationTTL int             `json:"authorization_ttl,omitempty"`
 	RefundTTL        int             `json:"refund_ttl,omitempty"`
 	PaymentWindows   *PaymentWindows `json:"payment_windows,omitempty"`
-	CreatedAt        string          `json:"created_at,omitempty"`
-	UpdatedAt        string          `json:"updated_at,omitempty"`
+	// EmailNotifications are the events emailed to the account's contact address,
+	// as webhook topics: its own choice, or the default set when it never chose
+	// (EmailNotificationOptions says which). Empty means no mail.
+	EmailNotifications       []string                  `json:"email_notifications,omitempty"`
+	EmailNotificationOptions *EmailNotificationOptions `json:"email_notification_options,omitempty"`
+	CreatedAt                string                    `json:"created_at,omitempty"`
+	UpdatedAt                string                    `json:"updated_at,omitempty"`
 }
 
 // PaymentWindows is how an account's payment windows are set: per window,
@@ -91,6 +96,41 @@ func (w WindowSetting) MarshalJSON() ([]byte, error) {
 	return json.Marshal(w.seconds)
 }
 
+// EmailNotificationSetting is the email_notifications of an UpdateAccountRequest:
+// a list of topics (EmailTopics — none at all means no mail) or back to the
+// default set (EmailNotificationsDefault, sent as null). A nil
+// *EmailNotificationSetting leaves the setting untouched.
+type EmailNotificationSetting struct {
+	topics []string
+	reset  bool
+}
+
+// EmailTopics sets the events emailed to the account. EmailTopics() with no topic
+// turns every notification mail off (sent as []).
+func EmailTopics(topics ...string) *EmailNotificationSetting {
+	if topics == nil {
+		topics = []string{}
+	}
+	return &EmailNotificationSetting{topics: topics}
+}
+
+// EmailNotificationsDefault puts the account back on the default set
+// (Account.EmailNotificationOptions.Default).
+func EmailNotificationsDefault() *EmailNotificationSetting {
+	return &EmailNotificationSetting{reset: true}
+}
+
+// MarshalJSON writes the topics, or null for the default set.
+func (e EmailNotificationSetting) MarshalJSON() ([]byte, error) {
+	if e.reset {
+		return []byte("null"), nil
+	}
+	if e.topics == nil {
+		return []byte("[]"), nil
+	}
+	return json.Marshal(e.topics)
+}
+
 // Get returns the account's own profile: id, name, email and timestamps.
 func (s *AccountsService) Get(ctx context.Context, accountID string) (*Account, error) {
 	var out Account
@@ -114,12 +154,17 @@ func (s *AccountsService) Get(ctx context.Context, accountID string) (*Account, 
 // payments (WindowSeconds / WindowDefault; nil leaves one untouched). Outside the
 // bounds in Account.PaymentWindows, or closer than its MinRefundWindow, the
 // gateway answers 422 invalid_payment_windows.
+//
+// EmailNotifications sets which events are emailed (EmailTopics /
+// EmailNotificationsDefault; nil leaves it untouched). A topic outside
+// Account.EmailNotificationOptions.Available is 422 invalid_email_notifications.
 type UpdateAccountRequest struct {
-	Name             string         `json:"name,omitempty"`
-	Email            string         `json:"email,omitempty"`
-	PriorityTip      *bool          `json:"priority_tip,omitempty"`
-	AuthorizationTTL *WindowSetting `json:"authorization_ttl,omitempty"`
-	RefundTTL        *WindowSetting `json:"refund_ttl,omitempty"`
+	Name               string                    `json:"name,omitempty"`
+	Email              string                    `json:"email,omitempty"`
+	PriorityTip        *bool                     `json:"priority_tip,omitempty"`
+	AuthorizationTTL   *WindowSetting            `json:"authorization_ttl,omitempty"`
+	RefundTTL          *WindowSetting            `json:"refund_ttl,omitempty"`
+	EmailNotifications *EmailNotificationSetting `json:"email_notifications,omitempty"`
 }
 
 // Update changes the account's own profile (PATCH /accounts/{account_id}) and

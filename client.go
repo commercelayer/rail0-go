@@ -33,6 +33,8 @@ type Client struct {
 	Payouts *PayoutsService
 	// Webhooks exposes webhook subscription management (JWT).
 	Webhooks *WebhooksService
+	// Events exposes the account's event feed, polled (JWT, own account).
+	Events *EventsService
 	// Analytics exposes the account-scoped merchant sales analytics (JWT + account).
 	Analytics *AnalyticsService
 	// Health exposes the gateway liveness/readiness check.
@@ -58,6 +60,7 @@ func NewClient(opts ClientOptions) *Client {
 		PayoutDestinations: &PayoutDestinationsService{http: h},
 		Payouts:            &PayoutsService{http: h},
 		Webhooks:           &WebhooksService{http: h},
+		Events:             &EventsService{http: h},
 		Analytics:          &AnalyticsService{http: h},
 		Health:             &HealthService{http: h},
 		Admin:              &AdminService{http: h},
