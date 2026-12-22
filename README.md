@@ -1013,6 +1013,11 @@ to the base units it scales from the public token catalog. A refusal is an error
 
 ### After the submit
 
+- **A submit that fails may still have sent the transfer** (a timeout, a cut connection, a
+  `5xx`). `SignAndSubmit` / `PrepareAndSubmit` then return a `*rail0.PayoutSubmitError`
+  whose `PayoutID` is what to look at with `client.Payouts.Get` **before** sending again: a
+  new prepare is refused only while the signed payout is still `pending`, so calling
+  `PrepareAndSubmit` again once it was broadcast pays twice.
 - A node refusal is a `502` (`insufficient_gas_funds`, …): the payout stays `pending`
   but **signed** — `client.Payouts.Resend(ctx, id)` re-broadcasts the same bytes (same
   nonce, so it can be mined once at most). A signed payout cannot be re-prepared or
@@ -1495,6 +1500,11 @@ client := rail0.NewClient(rail0.ClientOptions{
 
 Network errors and timeouts are retried up to `MaxRetries` with exponential backoff.
 HTTP errors are **not** retried by default.
+
+A `2xx` whose **body is lost** (the connection drops or times out after the headers, or an
+empty body where a result is expected) is a network error too, never an empty result. Only
+a `GET` is retried for it: on a write the `2xx` says the gateway already did it, so check
+the resource before sending it again.
 
 ### Rate limits
 

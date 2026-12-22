@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -215,6 +216,47 @@ func (c *httpClient) do(ctx context.Context, method, path string, body any, out 
 	return c.doWithHeaders(ctx, method, path, body, out, nil, nil)
 }
 
+// lostBodyError reports a 2xx answer whose body was lost: the read failed part-way, or
+// nothing arrived where the caller expects a result (wantBody). nil when the answer is
+// whole, or legitimately empty: a 204, or a call that decodes nothing.
+//
+// It is a *url.Error, the type http.Client returns for a request that failed, so it is
+// recognised as a network failure (net.Error, Timeout()) by whatever already handles
+// those. For a write it means the outcome is UNKNOWN to the caller, never that nothing
+// happened: check the resource before sending it again.
+func lostBodyError(method, rawURL string, status int, raw []byte, readErr error, wantBody bool) error {
+	if readErr == nil {
+		if !wantBody || len(raw) > 0 || status == http.StatusNoContent {
+			return nil
+		}
+		readErr = io.ErrUnexpectedEOF
+	}
+	return &url.Error{
+		Op:  method[:1] + strings.ToLower(method[1:]),
+		URL: rawURL,
+		Err: &lostBody{status: status, err: readErr},
+	}
+}
+
+// lostBody is the cause inside lostBodyError. A type rather than a fmt.Errorf because
+// url.Error.Timeout() asks its immediate cause only, so a wrapped timeout would no
+// longer read as one.
+type lostBody struct {
+	status int
+	err    error
+}
+
+func (e *lostBody) Error() string {
+	return fmt.Sprintf("the response body was lost after HTTP %d: %v", e.status, e.err)
+}
+
+func (e *lostBody) Unwrap() error { return e.err }
+
+func (e *lostBody) Timeout() bool {
+	var t interface{ Timeout() bool }
+	return errors.As(e.err, &t) && t.Timeout()
+}
+
 // doWithHeaders is the core request loop. extraHeaders are merged over the
 // client's default headers for this single request only.
 func (c *httpClient) doWithHeaders(ctx context.Context, method, path string, body any, out any, extraHeaders map[string]string, respHeader *http.Header) error {
@@ -303,7 +345,7 @@ func (c *httpClient) doWithHeaders(ctx context.Context, method, path string, bod
 			return err
 		}
 
-		raw, _ := io.ReadAll(resp.Body)
+		raw, readErr := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		cancel()
 
@@ -360,6 +402,32 @@ func (c *httpClient) doWithHeaders(ctx context.Context, method, path string, bod
 				continue
 			}
 			return apiErr
+		}
+
+		// A 2xx whose body did not arrive is not a success with no data. The read error
+		// used to be dropped and an empty body skipped the decoding, so a connection cut
+		// after the headers came back as a nil error over a zero value: an empty list, a
+		// blank token, a submitted transaction with no id.
+		if bodyErr := lostBodyError(method, url, resp.StatusCode, raw, readErr, out != nil); bodyErr != nil {
+			// Re-sent only for a GET, unlike a failed request: the 2xx says the gateway
+			// already did what was asked, so sending a write again would do it twice.
+			willRetry := method == http.MethodGet && attempt < maxAttempts
+			if c.logger != nil {
+				c.logger(LogEntry{
+					Method:      method,
+					URL:         url,
+					RequestBody: bodySnapshot,
+					Status:      resp.StatusCode,
+					DurationMs:  elapsed,
+					Err:         bodyErr,
+					Attempt:     attemptField(trackAttempts, attempt),
+					WillRetry:   willRetry,
+				})
+			}
+			if willRetry {
+				continue
+			}
+			return bodyErr
 		}
 
 		if respHeader != nil {
