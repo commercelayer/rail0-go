@@ -58,7 +58,10 @@ func (m *mockTransport) push(resp *http.Response) { m.queue = append(m.queue, mo
 func (m *mockTransport) fail(err error)           { m.queue = append(m.queue, mockCall{err: err}) }
 
 func jsonResp(status int, body any) *http.Response {
-	b, _ := json.Marshal(body)
+	var b []byte
+	if body != nil { // nil: no body at all, as on a 204
+		b, _ = json.Marshal(body)
+	}
 	return &http.Response{
 		StatusCode: status,
 		Header:     http.Header{"Content-Type": []string{"application/json"}},
@@ -165,6 +168,7 @@ var mockSignedPaymentResp = map[string]any{
 }
 
 var mockPrepareResp = map[string]any{
+	"id":                   "tx_123",
 	"unsigned_transaction": "0xdeadbeef",
 	"to":                   "0x4444444444444444444444444444444444444444",
 	"data":                 "0x",
@@ -1154,7 +1158,7 @@ func TestRetry_SucceedsOnThirdAttempt(t *testing.T) {
 		o.RetryDelay = time.Nanosecond
 	})
 
-	res, err := client.Payments.CreatePayment(context.Background(), mockCreateReq)
+	res, err := client.Payments.Get(context.Background(), mockPaymentID)
 	if err != nil {
 		t.Fatalf("expected success after 2 retries, got: %v", err)
 	}
@@ -1178,7 +1182,7 @@ func TestRetry_ThrowsAfterExhausted(t *testing.T) {
 		o.RetryDelay = time.Nanosecond
 	})
 
-	_, err := client.Payments.CreatePayment(context.Background(), mockCreateReq)
+	_, err := client.Payments.Get(context.Background(), mockPaymentID)
 	if !errors.Is(err, networkErr) {
 		t.Errorf("expected networkErr, got %v", err)
 	}
@@ -1342,7 +1346,7 @@ func TestLogger_AttemptAndWillRetryFields(t *testing.T) {
 		o.Logger = func(e rail0.LogEntry) { entries = append(entries, e) }
 	})
 
-	if _, err := client.Payments.CreatePayment(context.Background(), mockCreateReq); err != nil {
+	if _, err := client.Payments.Get(context.Background(), mockPaymentID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1421,7 +1425,7 @@ func TestRetry_SmallDelayIsRespected(t *testing.T) {
 	})
 
 	start := time.Now()
-	if _, err := client.Payments.CreatePayment(context.Background(), mockCreateReq); err != nil {
+	if _, err := client.Payments.Get(context.Background(), mockPaymentID); err != nil {
 		t.Fatal(err)
 	}
 	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {

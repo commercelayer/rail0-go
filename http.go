@@ -21,15 +21,19 @@ type LogEntry struct {
 	Method string
 	// URL is the full URL including query string.
 	URL string
-	// RequestBody is the serialised request body, if any.
+	// RequestBody is the request body as passed to the client, if any. RAW: it can hold
+	// a signature, a signed transaction, a SIWE message or a token to revoke. DebugLogger
+	// prints neither body; a Logger of your own must mask them before writing them out.
 	RequestBody any
 	// Status is the HTTP status code. Zero on network-level errors.
 	Status int
 	// DurationMs is the wall-clock time from sending to receiving, in milliseconds.
 	DurationMs int64
-	// ResponseBody is the parsed JSON response.
+	// ResponseBody is the parsed JSON response. RAW, like RequestBody: a session's token
+	// and a webhook's shared secret are in it.
 	ResponseBody any
-	// Err holds a network error or *APIError for non-2xx responses.
+	// Err holds a network error, an *APIError for a non-2xx response, or an
+	// *UnexpectedResponseError for a 2xx whose body is not what the call expects.
 	Err error
 	// Attempt is the 1-based attempt number. Set only when MaxRetries > 0.
 	Attempt int
@@ -83,7 +87,9 @@ type ClientOptions struct {
 	// Logger receives one entry per request attempt. Optional.
 	Logger Logger
 	// MaxRetries is the number of extra attempts after the first network failure.
-	// Only network errors and timeouts are retried — HTTP errors are not. Default: 0.
+	// Only a GET is retried, and only for a network error, a timeout or a lost response
+	// body — HTTP errors are not. A write is never sent again: the failure does not say
+	// whether the gateway carried it out. Default: 0.
 	MaxRetries int
 	// RetryDelay is the base delay between retries; doubles each attempt (exponential backoff).
 	// Default: 200ms.
@@ -93,9 +99,9 @@ type ClientOptions struct {
 	// exponential backoff when the header is absent. Default: false.
 	//
 	// It does NOT need MaxRetries set as well. It used to — "set MaxRetries > 0 for it to
-	// take effect" — which made the flag a silent no-op for anyone who set only this one,
-	// since maxAttempts is MaxRetries+1 and the zero value gives a single attempt. On its
-	// own it now allows one retry; with MaxRetries it uses that budget.
+	// take effect" — which made the flag a silent no-op for anyone who set only this one.
+	// On its own it allows one retry, of a 429 and of nothing else; with MaxRetries it
+	// uses that budget.
 	//
 	// A 429 is the only HTTP status retried, on any method including POST, and the reason
 	// is not that it is common: the gateway rejects it in middleware, BEFORE the request
@@ -171,9 +177,31 @@ func newHTTPClient(opts ClientOptions) *httpClient {
 		retryDelay:    retryDelay,
 		retryOn429:    opts.RetryOn429,
 		retryAfterCap: retryAfterCap,
-		http:          &http.Client{Transport: opts.Transport},
+		http:          &http.Client{Transport: opts.Transport, CheckRedirect: checkRedirect},
 		token:         opts.Token,
 	}
+}
+
+// ErrRedirectRefused is wrapped by the error of a write (POST, PUT, PATCH, DELETE) the
+// server answered with a redirect.
+var ErrRedirectRefused = errors.New("rail0: a write does not follow redirects")
+
+// maxRedirects is net/http's own default, which setting CheckRedirect replaces.
+const maxRedirects = 10
+
+// checkRedirect lets a read follow redirects as net/http does by default, and refuses to
+// for a write. On a 301, 302 or 303 net/http re-sends a write as a GET without its body,
+// so the answer was the unchanged resource with HTTP 200: a wallet not deactivated and a
+// webhook not deleted both read as done. The usual cause is an http:// BaseURL.
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if m := via[0].Method; m != http.MethodGet {
+		return fmt.Errorf("%w: %s was redirected to %s and was not sent there — set BaseURL to the final address",
+			ErrRedirectRefused, m, req.URL.Redacted())
+	}
+	if len(via) >= maxRedirects {
+		return fmt.Errorf("stopped after %d redirects", maxRedirects)
+	}
+	return nil
 }
 
 func (c *httpClient) get(ctx context.Context, path string, out any) error {
@@ -258,26 +286,32 @@ func (e *lostBody) Timeout() bool {
 }
 
 // doWithHeaders is the core request loop. extraHeaders are merged over the
-// client's default headers for this single request only.
+// client's default headers for this single request only; an empty value removes the
+// header instead (withoutAuthorization).
 func (c *httpClient) doWithHeaders(ctx context.Context, method, path string, body any, out any, extraHeaders map[string]string, respHeader *http.Header) error {
 	if err := checkPathSegments(path); err != nil {
 		return err
 	}
 	url := c.baseURL + path
-	// A retry budget of at least 1 when RetryOn429 is on, so the flag works on its own:
-	// requiring MaxRetries as well made it a silent no-op (see RetryOn429).
-	retryBudget := c.maxRetries
-	if c.retryOn429 && retryBudget < 1 {
-		retryBudget = 1
+	// Two budgets, because the two failures say different things. A network error or a
+	// lost body leaves the outcome unknown, so only a read is sent again, within
+	// MaxRetries. A 429 says nothing ran, so any method is, and RetryOn429 works on its
+	// own (at least one retry) — without lending that retry to a network error.
+	networkRetries := 0
+	if method == http.MethodGet {
+		networkRetries = c.maxRetries
 	}
-	maxAttempts := retryBudget + 1
-	trackAttempts := retryBudget > 0
+	throttleRetries := 0
+	if c.retryOn429 {
+		throttleRetries = max(c.maxRetries, 1)
+	}
+	trackAttempts := c.maxRetries > 0 || c.retryOn429
 	// override carries the delay to wait before the NEXT attempt; < 0 means "use the
 	// exponential backoff". A retried 429 sets it to its Retry-After so we honour the
 	// server's pacing instead of the immediate network-error backoff.
 	override := time.Duration(-1)
 
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
+	for attempt := 1; ; attempt++ {
 		if attempt > 1 {
 			// A network error carries no instruction, so it takes the jittered exponential
 			// path; a 429 sets override to its Retry-After. Both go through throttleDelay,
@@ -318,6 +352,10 @@ func (c *httpClient) doWithHeaders(ctx context.Context, method, path string, bod
 			req.Header.Set("Authorization", "Bearer "+tok)
 		}
 		for k, v := range extraHeaders {
+			if v == "" {
+				req.Header.Del(k)
+				continue
+			}
 			req.Header.Set(k, v)
 		}
 
@@ -327,7 +365,7 @@ func (c *httpClient) doWithHeaders(ctx context.Context, method, path string, bod
 
 		if err != nil {
 			cancel()
-			willRetry := attempt < maxAttempts
+			willRetry := attempt <= networkRetries
 			if c.logger != nil {
 				c.logger(LogEntry{
 					Method:      method,
@@ -362,6 +400,9 @@ func (c *httpClient) doWithHeaders(ctx context.Context, method, path string, bod
 			if code == "" && detail == "" {
 				detail = fmt.Sprintf("HTTP %d", resp.StatusCode)
 			}
+			if code == "" {
+				code = CodeUnknownError
+			}
 			apiErr := &APIError{
 				Status:     resp.StatusCode,
 				Code:       code,
@@ -375,7 +416,7 @@ func (c *httpClient) doWithHeaders(ctx context.Context, method, path string, bod
 			// A 429 is retried only when opted in (RetryOn429) and the retry budget is
 			// not exhausted — sleeping for the server's Retry-After rather than the
 			// immediate backoff used for network errors.
-			willRetry := resp.StatusCode == http.StatusTooManyRequests && c.retryOn429 && attempt < maxAttempts
+			willRetry := resp.StatusCode == http.StatusTooManyRequests && attempt <= throttleRetries
 			if c.logger != nil {
 				c.logger(LogEntry{
 					Method:       method,
@@ -411,7 +452,7 @@ func (c *httpClient) doWithHeaders(ctx context.Context, method, path string, bod
 		if bodyErr := lostBodyError(method, url, resp.StatusCode, raw, readErr, out != nil); bodyErr != nil {
 			// Re-sent only for a GET, unlike a failed request: the 2xx says the gateway
 			// already did what was asked, so sending a write again would do it twice.
-			willRetry := method == http.MethodGet && attempt < maxAttempts
+			willRetry := attempt <= networkRetries
 			if c.logger != nil {
 				c.logger(LogEntry{
 					Method:      method,
@@ -430,13 +471,27 @@ func (c *httpClient) doWithHeaders(ctx context.Context, method, path string, bod
 			return bodyErr
 		}
 
+		// Never retried, a read included: the answer arrived whole, so asking again would
+		// bring the same one.
+		if unexpected := decodeBody(raw, out); unexpected != nil {
+			unexpected.Status = resp.StatusCode
+			unexpected.Method = method
+			unexpected.Path, _, _ = strings.Cut(path, "?")
+			if c.logger != nil {
+				c.logger(LogEntry{
+					Method:      method,
+					URL:         url,
+					RequestBody: bodySnapshot,
+					Status:      resp.StatusCode,
+					DurationMs:  elapsed,
+					Err:         unexpected,
+					Attempt:     attemptField(trackAttempts, attempt),
+				})
+			}
+			return unexpected
+		}
 		if respHeader != nil {
 			*respHeader = resp.Header
-		}
-		if out != nil && len(raw) > 0 {
-			if err := json.Unmarshal(raw, out); err != nil {
-				return fmt.Errorf("rail0: decode response: %w", err)
-			}
 		}
 		if c.logger != nil {
 			c.logger(LogEntry{
@@ -451,10 +506,6 @@ func (c *httpClient) doWithHeaders(ctx context.Context, method, path string, bod
 		}
 		return nil
 	}
-
-	// Loop always executes at least once and either returns or re-enters via continue.
-	// This line satisfies the Go compiler's control-flow checker.
-	return fmt.Errorf("rail0: unreachable")
 }
 
 func attemptField(track bool, attempt int) int {
@@ -464,22 +515,27 @@ func attemptField(track bool, attempt int) int {
 	return 0
 }
 
+// maxRetryAfter is the longest Retry-After taken seriously. Anything above is not a rate
+// limit's window, and a large enough number of seconds overflows time.Duration.
+const maxRetryAfter = 24 * time.Hour
+
 // parseRetryAfter reads an HTTP Retry-After header into a delay. The header comes
 // in two RFC 7231 forms: a non-negative number of seconds, or an HTTP-date to wait
-// until. Returns 0 when the header is absent, unparseable, or already in the past.
+// until. Returns 0 when the header is absent, unparseable, already in the past, or
+// longer than maxRetryAfter.
 func parseRetryAfter(h http.Header) time.Duration {
 	v := strings.TrimSpace(h.Get("Retry-After"))
 	if v == "" {
 		return 0
 	}
 	if secs, err := strconv.Atoi(v); err == nil {
-		if secs <= 0 {
+		if secs <= 0 || secs > int(maxRetryAfter/time.Second) {
 			return 0
 		}
 		return time.Duration(secs) * time.Second
 	}
 	if t, err := http.ParseTime(v); err == nil {
-		if d := time.Until(t); d > 0 {
+		if d := time.Until(t); d > 0 && d <= maxRetryAfter {
 			return d
 		}
 	}

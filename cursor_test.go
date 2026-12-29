@@ -9,8 +9,9 @@ import (
 )
 
 // The cursor-paged lists (GET /payments, GET /payouts) answer a next page by the
-// x-next-cursor header, and the Link next carries the same cursor as `after`. A
-// walk passes Meta.NextCursor back as After until it comes back empty.
+// x-next-cursor header, and the Link next carries the same cursor as `after` — but, like
+// the gateway, only when the request carried `after`, blank included. A walk starts with
+// Cursor and passes Meta.NextCursor back as After until it comes back empty.
 func TestCursorPaging(t *testing.T) {
 	var queries []url.Values
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -18,7 +19,7 @@ func TestCursorPaging(t *testing.T) {
 		queries = append(queries, q)
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case q.Get("page") != "": // offset paging: unchanged, no cursor
+		case !q.Has("after"): // offset paging: unchanged, no cursor
 			w.Header().Set("X-Page", q.Get("page"))
 			w.Header().Set("X-Total-Count", "30")
 			w.Header().Set("Link", `<`+r.URL.Path+`?page=3&per_page=10>; rel="next"`)
@@ -38,7 +39,7 @@ func TestCursorPaging(t *testing.T) {
 	var payoutCursors []string
 	after := ""
 	for i := 0; i < 5; i++ {
-		page, err := c.Payouts.List(ctx, ListPayoutsParams{PerPage: 10, After: after})
+		page, err := c.Payouts.List(ctx, ListPayoutsParams{PerPage: 10, Cursor: true, After: after})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -51,8 +52,16 @@ func TestCursorPaging(t *testing.T) {
 	if got := len(payoutCursors); got != 3 || payoutCursors[0] != "c1" || payoutCursors[1] != "c+2" || payoutCursors[2] != "" {
 		t.Errorf("payout cursors = %q, want [c1 c+2 \"\"]", payoutCursors)
 	}
-	if queries[0].Has("after") || queries[1].Get("after") != "c1" || queries[2].Get("after") != "c+2" {
+	if !queries[0].Has("after") || queries[0].Get("after") != "" || queries[1].Get("after") != "c1" || queries[2].Get("after") != "c+2" {
 		t.Errorf("payout queries = %v", queries)
+	}
+
+	first, err := c.Payments.List(ctx, ListPaymentsParams{Cursor: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q := queries[len(queries)-1]; !q.Has("after") || first.Meta.NextCursor != "c1" {
+		t.Errorf("first payments page: query = %v, NextCursor = %q", q, first.Meta.NextCursor)
 	}
 
 	page, err := c.Payments.List(ctx, ListPaymentsParams{After: "c1", PerPage: 10})

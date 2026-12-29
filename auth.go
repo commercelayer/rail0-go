@@ -84,14 +84,92 @@ func (s *AuthService) GetNonce(ctx context.Context) (*NonceResponse, error) {
 // calling Client.SetToken(resp.Token)). Login funnels through here, so it authenticates
 // the client too.
 func (s *AuthService) Verify(ctx context.Context, req AuthRequest) (*AuthResponse, error) {
+	return s.openSession(ctx, "/auth", req, nil)
+}
+
+// openSession posts a proof to a route that answers a session and stashes its token on
+// the shared transport. An answer without a token is an error (UnexpectedResponseError)
+// and leaves the client's token as it was.
+func (s *AuthService) openSession(ctx context.Context, path string, body any, headers map[string]string) (*AuthResponse, error) {
 	var out AuthResponse
-	if err := s.http.post(ctx, "/auth", req, &out); err != nil {
+	if err := s.http.postWithHeaders(ctx, path, body, &out, headers); err != nil {
 		return nil, err
 	}
-	if out.Token != "" {
-		s.http.SetToken(out.Token)
+	s.http.SetToken(out.Token)
+	return &out, nil
+}
+
+// withoutAuthorization is the per-request headers of a call made as nobody, whatever
+// session or static Authorization header the client carries.
+func withoutAuthorization() map[string]string {
+	return map[string]string{"Authorization": ""}
+}
+
+// SignupRequest is the body of Signup: the account's name (unique), the email the link is
+// sent to, and the wallet address that must sign the claim.
+type SignupRequest struct {
+	Name    string `json:"name"`
+	Email   string `json:"email"`
+	Address string `json:"address"`
+}
+
+// SignupResponse is returned by Signup. Status is "check_your_email" whether the request
+// was created or the email already has an account: the gateway does not say which.
+type SignupResponse struct {
+	Status string `json:"status"`
+}
+
+// Signup asks for a merchant account (POST /signup): the gateway emails a link, and the
+// account exists once the link is claimed (ClaimWithKey or Claim) with the wallet named
+// here.
+//
+// It is always sent WITHOUT the client's session: with an operator's token the same route
+// is an invite (Admin.Invite). Refused with 409 account_wallet_taken or
+// account_name_taken; 404 where the gateway has self-service sign-up switched off.
+func (s *AuthService) Signup(ctx context.Context, req SignupRequest) (*SignupResponse, error) {
+	var out SignupResponse
+	if err := s.http.postWithHeaders(ctx, "/signup", req, &out, withoutAuthorization()); err != nil {
+		return nil, err
 	}
 	return &out, nil
+}
+
+// ClaimRequest is the body of Claim. Token is the one in the emailed link (what follows
+// the "#"); Message and Signature are a SIWE proof carrying the claim statement, signed by
+// the wallet the request names; TermsVersion is the version of the terms the merchant
+// accepted (required: 422 terms_required).
+type ClaimRequest struct {
+	Token        string `json:"token"`
+	Message      string `json:"message"`
+	Signature    string `json:"signature"`
+	TermsVersion string `json:"terms_version"`
+}
+
+// Claim completes an onboarding request, from a sign-up or an operator's invite
+// (POST /claim): it creates the account and returns its first session, which the client
+// then holds, as after Verify. Claiming a completed request again is a login.
+//
+// Use it when the wallet signs elsewhere: the message must say exactly
+// "Claim this RAIL0 merchant account with this wallet". ClaimWithKey does the whole
+// handshake from a private key. Sent without the client's current session.
+func (s *AuthService) Claim(ctx context.Context, req ClaimRequest) (*AuthResponse, error) {
+	return s.openSession(ctx, "/claim", req, withoutAuthorization())
+}
+
+// ClaimWithKey is Claim from a private key: it fetches a nonce, builds and signs the SIWE
+// message with the claim statement, and posts it with the link's token. The key must be
+// that of the wallet the request names (422 signer_mismatch otherwise). domain and
+// chainID carry the same meaning and defaults as Login.
+func (s *AuthService) ClaimWithKey(ctx context.Context, privateKey []byte, domain, linkToken, termsVersion string, chainID ...int) (*AuthResponse, error) {
+	nonceResp, err := s.GetNonce(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("rail0: get nonce: %w", err)
+	}
+	message, sig, err := signSIWE(privateKey, domain, nonceResp.Nonce, siweClaimStatement, loginChainID(chainID...))
+	if err != nil {
+		return nil, err
+	}
+	return s.Claim(ctx, ClaimRequest{Token: linkToken, Message: message, Signature: sig, TermsVersion: termsVersion})
 }
 
 // Logout ends the current session by revoking the presented token server-side
@@ -253,8 +331,8 @@ func loginChainID(chainID ...int) int {
 }
 
 // SIWE statements, one per PURPOSE. The gateway binds each endpoint to exactly
-// one of these (Policy::SIWE_LOGIN_STATEMENT / SIWE_WALLET_LINK_STATEMENT /
-// SIWE_REVOKE_ALL_STATEMENT) and rejects the others with 422 siwe_purpose_mismatch.
+// one of these (SIWE_LOGIN_STATEMENT / SIWE_WALLET_LINK_STATEMENT /
+// SIWE_REVOKE_ALL_STATEMENT / SIWE_CLAIM_STATEMENT) and rejects the others with 422 siwe_purpose_mismatch.
 //
 // They are not interchangeable and must not be collapsed back into one. A login
 // signature is handed out on every sign-in; if the wallet-link endpoint also
@@ -265,6 +343,7 @@ const (
 	siweLoginStatement      = "Sign in to RAIL0"
 	siweWalletLinkStatement = "Add this wallet to your RAIL0 account"
 	siweRevokeAllStatement  = "Sign out of RAIL0 everywhere"
+	siweClaimStatement      = "Claim this RAIL0 merchant account with this wallet"
 )
 
 // signSIWE builds an EIP-4361 message for the address controlled by privateKey

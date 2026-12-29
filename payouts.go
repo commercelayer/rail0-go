@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
+	"math/big"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ================================================================
@@ -393,9 +396,10 @@ type ListPayoutsParams struct {
 	Sort          string   // sort fields: comma-separated, prefix with - for desc
 	Page          int      // page number (1-based); 0 = use server default
 	PerPage       int      // items per page; 0 = use server default
-	// After switches to cursor paging, exactly as on ListPaymentsParams: the
-	// Meta.NextCursor of the previous page; "" = offset paging.
-	After string
+	// Cursor and After are cursor paging, exactly as on ListPaymentsParams: Cursor asks for
+	// the first page, After (the previous page's Meta.NextCursor) for the next ones.
+	Cursor bool
+	After  string
 }
 
 // List returns the account's payout history, newest first by default, paged like
@@ -411,9 +415,27 @@ func (s *PayoutsService) List(ctx context.Context, params ...ListPayoutsParams) 
 		setNonEmpty(q, "created_from", p.CreatedFrom)
 		setNonEmpty(q, "created_to", p.CreatedTo)
 		setPaging(q, p.Sort, p.Page, p.PerPage)
-		setNonEmpty(q, "after", p.After)
+		setCursor(q, p.Cursor, p.After)
 	}
 	return listPage[Payout](ctx, s.http, withQuery("/payouts", q))
+}
+
+// All iterates over every payout the filters match, newest first, as Payments.All does:
+// one page at a time, by cursor (no Page), an error yielded once at the end.
+func (s *PayoutsService) All(ctx context.Context, params ...ListPayoutsParams) iter.Seq2[Payout, error] {
+	var p ListPayoutsParams
+	if len(params) > 0 {
+		p = params[0]
+	}
+	if p.Page != 0 {
+		return failedSeq[Payout](errAllWithPage)
+	}
+	p.Cursor = true
+	return allByCursor(p.After, func(after string) (*PaginatedResponse[Payout], error) {
+		q := p
+		q.After = after
+		return s.List(ctx, q)
+	})
 }
 
 // PreparePayoutRequest is the body of Payouts.Prepare.
@@ -432,6 +454,9 @@ type PreparePayoutRequest struct {
 	// kept back (Payout.RefundReserve, Payout.GasReserve).
 	KeepRefundReserve *bool `json:"keep_refund_reserve,omitempty"`
 	KeepGasReserve    *bool `json:"keep_gas_reserve,omitempty"`
+	// MaxFeeWei is read by PrepareAndSubmit only and is never sent to the gateway: the most
+	// the transfer's network fee may reach, as on PayoutTransferExpectation. nil = no check.
+	MaxFeeWei *big.Int `json:"-"`
 }
 
 // Prepare builds the unsigned ERC-20 transfer for a payout (POST /payouts/prepare).
@@ -445,7 +470,10 @@ type PreparePayoutRequest struct {
 //
 // One pending payout per destination: a re-prepare replaces it while unsigned (HTTP 200
 // instead of 201); once a signature is stored it is refused with 409
-// payout_already_signed — Resend that one instead. Other refusals (422):
+// payout_already_signed — Resend that one instead. While a transfer from the same wallet
+// in the same token is on its way (submitted, not yet confirmed or failed) every prepare,
+// proof included, is refused with 409 payout_in_progress: the error Body names that payout
+// in `payout_id`; follow it with WaitUntilSettled. Other refusals (422):
 // payout_destination_unverified (an unverified destination takes the proof amount at
 // most), payout_destination_disabled, payout_below_minimum, insufficient_balance (for
 // PayoutAmountAll: nothing left after the reserves kept back), payout_limit_reached.
@@ -464,6 +492,19 @@ func (s *PayoutsService) Get(ctx context.Context, id string) (*Payout, error) {
 		return nil, err
 	}
 	return &out, nil
+}
+
+// WaitUntilSettled reads the payout until it is "confirmed" or "failed" and returns it,
+// with the same options, tolerated failures and *WaitTimeoutError as
+// Payments.WaitUntilSettled. A failed payout is returned without an error: check Status,
+// and ErrorCode / ErrorDetail.
+func (s *PayoutsService) WaitUntilSettled(ctx context.Context, id string, opts ...WaitOptions) (*Payout, error) {
+	return pollUntil(ctx, opts,
+		func(ctx context.Context) (*Payout, error) { return s.Get(ctx, id) },
+		func(p *Payout) bool { return p.Status == PayoutStatusConfirmed || p.Status == PayoutStatusFailed },
+		func(last *Payout, timeout time.Duration, lastErr error) error {
+			return &WaitTimeoutError{ID: id, Timeout: timeout, Payout: last, LastErr: lastErr}
+		})
 }
 
 // Events lists a payout's audit trail (GET /payouts/{id}/events), newest first, paged.
@@ -534,8 +575,9 @@ func (s *PayoutsService) Cancel(ctx context.Context, id string) (*Payout, error)
 //
 // PayoutID is what to look at before sending anything again: Payouts.Get says whether
 // the payout is submitted, signed and waiting (Resend it) or still unsigned (the submit
-// never landed). Preparing another one instead pays twice when the first did go out —
-// the gateway refuses that only while the signed payout is still pending.
+// never landed). The gateway refuses another prepare while the first payout is signed or
+// on its way (409 payout_already_signed, payout_in_progress), but no longer once it is
+// confirmed: preparing another one then pays twice.
 //
 // It wraps the cause, so errors.As still finds an *APIError.
 type PayoutSubmitError struct {
@@ -559,13 +601,18 @@ func (e *PayoutSubmitError) Unwrap() error { return e.Err }
 // destination.ChainID, value 0, sent from the key's own address (VerifyPayoutTransfer).
 // A destination swapped for another address, token or chain is refused before the key
 // touches anything. The amount is the payout's own (its decoded intent); to also hold it
-// to an amount you typed, use PrepareAndSubmit or VerifyPayoutTransfer directly.
+// to an amount you typed, or to cap the network fee, use PrepareAndSubmit or
+// SignPayoutTransfer with your own expectation.
 //
 // A payout that is not "pending", or already Signed, is refused without a request: a
 // signed one is Resend's (its bytes may already be in a mempool). A 502 from Submit
 // leaves the payout pending and signed — Resend it. A failed Submit is returned as a
 // *PayoutSubmitError, which names the payout to check.
 func (s *PayoutsService) SignAndSubmit(ctx context.Context, payout *Payout, privateKey []byte) (*Payout, error) {
+	return s.signAndSubmit(ctx, payout, privateKey, nil)
+}
+
+func (s *PayoutsService) signAndSubmit(ctx context.Context, payout *Payout, privateKey []byte, maxFeeWei *big.Int) (*Payout, error) {
 	if payout == nil {
 		return nil, errors.New("rail0: SignAndSubmit: payout is nil")
 	}
@@ -585,7 +632,9 @@ func (s *PayoutsService) SignAndSubmit(ctx context.Context, payout *Payout, priv
 	if err != nil {
 		return nil, fmt.Errorf("rail0: read payout destination %s: %w", payout.DestinationID, err)
 	}
-	signed, err := SignPayoutTransfer(payout.UnsignedTransaction, privateKey, PayoutTransferExpectationFor(dest, payout.Amount))
+	want := PayoutTransferExpectationFor(dest, payout.Amount)
+	want.MaxFeeWei = maxFeeWei
+	signed, err := SignPayoutTransfer(payout.UnsignedTransaction, privateKey, want)
 	if err != nil {
 		return nil, err
 	}
@@ -605,7 +654,7 @@ func (s *PayoutsService) SignAndSubmit(ctx context.Context, payout *Payout, priv
 // PayoutAmountAll) — the same base units, scaled by the token's decimals from the
 // public token catalog. A proof's and an "all" payout's amount are the gateway's to
 // compute, so for those the payout's own amount is the one checked against the
-// calldata.
+// calldata. req.MaxFeeWei, when set, also caps the network fee.
 //
 // When anything between the prepare and the submit fails, the prepared (unsigned) payout
 // stays pending on the gateway: prepare again (it is replaced) or Cancel it. When the
@@ -639,7 +688,7 @@ func (s *PayoutsService) PrepareAndSubmit(ctx context.Context, req PreparePayout
 			return nil, refuse("the prepared payout moves %s base units but you asked for %s (%s)", payout.Amount, req.Amount, units)
 		}
 	}
-	return s.SignAndSubmit(ctx, payout, privateKey)
+	return s.signAndSubmit(ctx, payout, privateKey, req.MaxFeeWei)
 }
 
 // expectedPayoutUnits scales the human amount the caller typed by the token's decimals,

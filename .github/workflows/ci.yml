@@ -28,12 +28,12 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }} # empty outside workflow_call: the event's own commit
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           # Tracks the `go` directive in go.mod. Kept as a major.minor string, not
           # 'stable': a toolchain bump should be a visible commit here, not something

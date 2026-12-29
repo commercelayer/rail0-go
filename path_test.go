@@ -77,7 +77,7 @@ func TestResourceMethodsEscapeIDsOnTheWire(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		_, _ = w.Write([]byte(`{}`))
+		_, _ = w.Write([]byte(`{"id":"x"}`))
 	}))
 	defer srv.Close()
 	c := NewClient(ClientOptions{BaseURL: srv.URL, Token: "jwt"})
