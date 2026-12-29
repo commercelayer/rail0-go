@@ -1,118 +1,112 @@
-// Standard two-step payment flow: authorize → capture
+// Two-step payment: authorize (the funds move to escrow), then capture (escrow to merchant).
 //
-// On-chain flow:
-//   payer  signs EIP-3009         → off-chain
-//   payee  PUT /sign              → stores signature server-side
-//   payee  POST /authorize/prepare → get unsigned tx
-//   payee  signs tx off-chain     → signed tx
-//   payee  POST /authorize        → async broadcast (HTTP 202)
-//   (poll) GET  /payments/:id     → wait for status "authorized"
-//   payee  POST /capture/prepare  → get unsigned tx
-//   payee  signs tx off-chain     → signed tx
-//   payee  POST /capture          → async broadcast (HTTP 202)
-//   (poll) GET  /payments/:id     → wait for status "captured"
+//	BUYER_PRIVATE_KEY=0x… MERCHANT_PRIVATE_KEY=0x… go run ./examples/01-authorize-and-capture
+//
+// It moves real funds on the chain below.
 
 package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
+	"os"
 
 	rail0 "github.com/commercelayer/rail0-go"
 )
 
+const (
+	gateway = "https://api.rail0.xyz"
+	domain  = "api.rail0.xyz"
+
+	chainID  = 5042 // Arc; Arc Testnet is 5042002
+	usdc     = "0x3600000000000000000000000000000000000000"
+	decimals = 6
+	amount   = "50.00"
+)
+
+// session signs in with the private key held in an environment variable. It returns the
+// client that carries the session, the key and its address.
+func session(ctx context.Context, env string) (*rail0.Client, []byte, string) {
+	key, err := rail0.HexToPrivateKey(os.Getenv(env))
+	check(env, err)
+	address, err := rail0.SignerAddress(key)
+	check(env, err)
+	client := rail0.NewClient(rail0.ClientOptions{BaseURL: gateway})
+	_, err = client.Auth.Login(ctx, key, domain)
+	check("login with "+env, err)
+	return client, key, address
+}
+
+// settled waits for the outcome of a submit, which only queues the broadcast. Settled is not
+// success, so the status is compared.
+func settled(ctx context.Context, client *rail0.Client, id, want string) {
+	payment, err := client.Payments.WaitUntilSettled(ctx, id)
+	check("wait", err)
+	if payment.Status != want {
+		log.Fatalf("payment is %s, want %s", payment.Status, want)
+	}
+	fmt.Println(want)
+}
+
+func check(step string, err error) {
+	if err != nil {
+		log.Fatalf("%s: %v", step, err) // an *rail0.APIError carries Code and Hint()
+	}
+}
+
 func main() {
 	ctx := context.Background()
-	// /payments is SIWE-gated, so authenticate before creating a payment. Either seed
-	// a JWT you already hold (below) or run the full SIWE flow with a private key —
-	// client.Auth.Login stashes the token on this same client automatically:
-	//
-	//	key, _ := rail0.HexToPrivateKey("0x…")
-	//	if _, err := client.Auth.Login(ctx, key, "api.rail0.xyz"); err != nil { log.Fatal(err) }
-	client := rail0.NewClient(rail0.ClientOptions{
-		BaseURL: "https://api.rail0.xyz",
-		Token:   "<jwt>", // Authorization: Bearer <jwt>
-	})
 
-	// ----------------------------------------------------------------
-	// Step 1 — Payer creates a payment intent
-	// ----------------------------------------------------------------
+	// Each party has its own session: only the payer may create the payment, only the payee
+	// may broadcast it.
+	buyer, buyerKey, buyerAddress := session(ctx, "BUYER_PRIVATE_KEY")
+	merchant, merchantKey, merchantAddress := session(ctx, "MERCHANT_PRIVATE_KEY")
 
-	createResp, err := client.Payments.Create(ctx, rail0.CreatePaymentRequest{
-		ChainID: 8453,
+	// The buyer creates the payment.
+	created, err := buyer.Payments.Create(ctx, rail0.CreatePaymentRequest{
+		ChainID: chainID,
 		Mode:    "authorize",
-		Amount:  "50.00",
-		Token:   "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
-		Payer:   "0xBuyerAddress000000000000000000000000000000",
-		Payee:   "0xMerchantAddress0000000000000000000000000000",
+		Amount:  amount,
+		Token:   usdc,
+		Payer:   buyerAddress,
+		Payee:   merchantAddress,
 	})
-	if err != nil {
-		log.Fatalf("CreatePayment: %v", err)
-	}
+	check("create", err)
+	id := created.Rail0Id
+	fmt.Println("payment", id)
 
-	fmt.Printf("Payment ID:  %s\n", createResp.Rail0Id)
-	fmt.Printf("Config hash: %s\n", createResp.ConfigHash)
-
-	// Step 2 — Payer signs and submits the EIP-712 signature.
-	// Sign returns the updated payment (now "signed", with SignedAt set).
-	signedPayment, err := client.Payments.Sign(ctx, createResp.Rail0Id, rail0.PayerSignatureRequest{
-		Signature: "0x1a2b3c...(130 hex chars from eth_signTypedData_v4)",
+	// The buyer signs it. The payload is checked against the buyer's own terms first.
+	units, err := rail0.ToBaseUnits(amount, decimals)
+	check("amount", err)
+	sig, err := rail0.SignSigningPayloadFor(created.SigningPayload, buyerKey, rail0.PayloadExpectation{
+		ChainID: chainID, Token: usdc, To: created.Rail0Contract, Value: units,
 	})
-	if err != nil {
-		log.Fatalf("Sign: %v", err)
-	}
-	fmt.Printf("Payment status: %s (signed at %s)\n", signedPayment.Status, signedPayment.SignedAt)
+	check("sign", err)
+	_, err = buyer.Payments.Sign(ctx, id, rail0.PayerSignatureRequest{Signature: rail0.PackSignature(sig)})
+	check("deposit the signature", err)
 
-	// ----------------------------------------------------------------
-	// Step 3 — Payee builds the unsigned authorize transaction
-	// ----------------------------------------------------------------
+	// The record every prepared transaction is checked against before the key signs it.
+	payment, err := merchant.Payments.Get(ctx, id)
+	check("get", err)
 
-	authPayload, err := client.Payments.AuthorizePrepare(ctx, createResp.Rail0Id)
-	if err != nil {
-		var apiErr *rail0.APIError
-		if errors.As(err, &apiErr) {
-			log.Fatalf("AuthorizePayload failed [%s]: %s", apiErr.Code, apiErr.Message)
-		}
-		log.Fatalf("AuthorizePayload: %v", err)
-	}
-	fmt.Printf("Unsigned authorize tx: %s\n", authPayload.UnsignedTransaction)
+	// The merchant prepares, signs and submits the authorize.
+	authorize, err := merchant.Payments.AuthorizePrepare(ctx, id)
+	check("prepare the authorize", err)
+	authorizeTx, err := rail0.SignTransactionFor(authorize.UnsignedTransaction, merchantKey,
+		rail0.TxExpectation{Payment: payment, Operation: "authorize"})
+	check("sign the authorize", err)
+	_, err = merchant.Payments.Authorize(ctx, id, rail0.SubmitTransactionRequest{SignedTransaction: authorizeTx})
+	check("submit the authorize", err)
+	settled(ctx, merchant, id, "authorized")
 
-	// The payee verifies and signs authPayload.UnsignedTransaction offline, then submits:
-	//   payment, _ := client.Payments.Get(ctx, createResp.Rail0Id)
-	//   signedAuthTx, err := rail0.SignTransactionFor(authPayload.UnsignedTransaction, payeeKey,
-	//       rail0.TxExpectation{Payment: payment, Operation: "authorize"})
-	signedAuthTx := "0x02f8..." // placeholder
-
-	authSubmit, err := client.Payments.Authorize(ctx, createResp.Rail0Id,
-		rail0.SubmitTransactionRequest{SignedTransaction: signedAuthTx})
-	if err != nil {
-		log.Fatalf("Authorize: %v", err)
-	}
-	fmt.Printf("Authorize enqueued: tx=%s status=%s\n", authSubmit.ID, authSubmit.Status)
-	// poll until status == "authorized": client.Payments.Get(ctx, createResp.Rail0Id)
-
-	// ----------------------------------------------------------------
-	// Step 4 — Payee prepares and submits a capture transaction
-	// ----------------------------------------------------------------
-
-	capturePayload, err := client.Payments.CapturePrepare(ctx, createResp.Rail0Id, "50.00")
-	if err != nil {
-		log.Fatalf("CapturePayload: %v", err)
-	}
-
-	signedCaptureTx := "0x02f9..." // placeholder
-	_ = capturePayload
-
-	captureSubmit, err := client.Payments.Capture(ctx, createResp.Rail0Id,
-		rail0.SubmitTransactionRequest{SignedTransaction: signedCaptureTx})
-	if err != nil {
-		var apiErr *rail0.APIError
-		if errors.As(err, &apiErr) {
-			log.Fatalf("Capture failed [%s]: %s", apiErr.Code, apiErr.Message)
-		}
-		log.Fatalf("Capture: %v", err)
-	}
-	fmt.Printf("Capture enqueued: tx=%s status=%s\n", captureSubmit.ID, captureSubmit.Status)
+	// The merchant prepares, signs and submits the capture.
+	capture, err := merchant.Payments.CapturePrepare(ctx, id, amount)
+	check("prepare the capture", err)
+	captureTx, err := rail0.SignTransactionFor(capture.UnsignedTransaction, merchantKey,
+		rail0.TxExpectation{Payment: payment, Operation: "capture", Amount: amount})
+	check("sign the capture", err)
+	_, err = merchant.Payments.Capture(ctx, id, rail0.SubmitTransactionRequest{SignedTransaction: captureTx})
+	check("submit the capture", err)
+	settled(ctx, merchant, id, "captured")
 }
