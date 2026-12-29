@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"math/big"
 	"net/url"
 	"strconv"
 	"strings"
@@ -453,6 +454,9 @@ type PreparePayoutRequest struct {
 	// kept back (Payout.RefundReserve, Payout.GasReserve).
 	KeepRefundReserve *bool `json:"keep_refund_reserve,omitempty"`
 	KeepGasReserve    *bool `json:"keep_gas_reserve,omitempty"`
+	// MaxFeeWei is read by PrepareAndSubmit only and is never sent to the gateway: the most
+	// the transfer's network fee may reach, as on PayoutTransferExpectation. nil = no check.
+	MaxFeeWei *big.Int `json:"-"`
 }
 
 // Prepare builds the unsigned ERC-20 transfer for a payout (POST /payouts/prepare).
@@ -597,13 +601,18 @@ func (e *PayoutSubmitError) Unwrap() error { return e.Err }
 // destination.ChainID, value 0, sent from the key's own address (VerifyPayoutTransfer).
 // A destination swapped for another address, token or chain is refused before the key
 // touches anything. The amount is the payout's own (its decoded intent); to also hold it
-// to an amount you typed, use PrepareAndSubmit or VerifyPayoutTransfer directly.
+// to an amount you typed, or to cap the network fee, use PrepareAndSubmit or
+// SignPayoutTransfer with your own expectation.
 //
 // A payout that is not "pending", or already Signed, is refused without a request: a
 // signed one is Resend's (its bytes may already be in a mempool). A 502 from Submit
 // leaves the payout pending and signed — Resend it. A failed Submit is returned as a
 // *PayoutSubmitError, which names the payout to check.
 func (s *PayoutsService) SignAndSubmit(ctx context.Context, payout *Payout, privateKey []byte) (*Payout, error) {
+	return s.signAndSubmit(ctx, payout, privateKey, nil)
+}
+
+func (s *PayoutsService) signAndSubmit(ctx context.Context, payout *Payout, privateKey []byte, maxFeeWei *big.Int) (*Payout, error) {
 	if payout == nil {
 		return nil, errors.New("rail0: SignAndSubmit: payout is nil")
 	}
@@ -623,7 +632,9 @@ func (s *PayoutsService) SignAndSubmit(ctx context.Context, payout *Payout, priv
 	if err != nil {
 		return nil, fmt.Errorf("rail0: read payout destination %s: %w", payout.DestinationID, err)
 	}
-	signed, err := SignPayoutTransfer(payout.UnsignedTransaction, privateKey, PayoutTransferExpectationFor(dest, payout.Amount))
+	want := PayoutTransferExpectationFor(dest, payout.Amount)
+	want.MaxFeeWei = maxFeeWei
+	signed, err := SignPayoutTransfer(payout.UnsignedTransaction, privateKey, want)
 	if err != nil {
 		return nil, err
 	}
@@ -643,7 +654,7 @@ func (s *PayoutsService) SignAndSubmit(ctx context.Context, payout *Payout, priv
 // PayoutAmountAll) — the same base units, scaled by the token's decimals from the
 // public token catalog. A proof's and an "all" payout's amount are the gateway's to
 // compute, so for those the payout's own amount is the one checked against the
-// calldata.
+// calldata. req.MaxFeeWei, when set, also caps the network fee.
 //
 // When anything between the prepare and the submit fails, the prepared (unsigned) payout
 // stays pending on the gateway: prepare again (it is replaced) or Cancel it. When the
@@ -677,7 +688,7 @@ func (s *PayoutsService) PrepareAndSubmit(ctx context.Context, req PreparePayout
 			return nil, refuse("the prepared payout moves %s base units but you asked for %s (%s)", payout.Amount, req.Amount, units)
 		}
 	}
-	return s.SignAndSubmit(ctx, payout, privateKey)
+	return s.signAndSubmit(ctx, payout, privateKey, req.MaxFeeWei)
 }
 
 // expectedPayoutUnits scales the human amount the caller typed by the token's decimals,
