@@ -19,7 +19,9 @@ const maxDecimals = 78
 // ToBaseUnits converts a human decimal amount ("1.50") to its base-unit integer
 // string ("1500000") for the given token decimals, using string math so there is
 // no float rounding. Returns an error on a malformed amount, decimals outside
-// [0, maxDecimals], or MORE fractional digits than the token has. Shared with the TS SDK's toBaseUnits so
+// [0, maxDecimals], or MORE fractional digits than the token has, not counting trailing
+// zeros: "10.50000000" is exactly 10.5 on a 6-decimal token, and the gateway takes it
+// (money formatters print a fixed number of digits). Shared with the TS SDK's toBaseUnits so
 // every consumer converts amounts identically.
 //
 // The over-precision case used to be truncated silently, and that is wrong for the one
@@ -36,6 +38,7 @@ func ToBaseUnits(human string, decimals int) (string, error) {
 		return "", fmt.Errorf("invalid amount: %q", human)
 	}
 	whole, frac, _ := strings.Cut(s, ".")
+	frac = strings.TrimRight(frac, "0")
 	if len(frac) > decimals {
 		return "", fmt.Errorf("amount %q has %d decimal places, but this token has %d", human, len(frac), decimals)
 	}
