@@ -226,7 +226,7 @@ var errorHints = map[string]string{
 	"catalog_reload_disabled":  "in production the chain catalogue is refreshed by a restart",
 	"foreign_transaction_hash": "the reported transaction exists on-chain but does not operate on this payment — check that it is the hash of the transaction you just broadcast",
 	"invalid_payment_windows":  "a payment window is out of bounds, or the refund window does not exceed the authorization window by at least a day",
-	"default_payment_method":   "the wallet's default payment method cannot be unset directly — make another token the default first",
+	"default_payment_method":   "the wallet's default payment method cannot be unset, disabled or removed directly — make another token the default first",
 	"invalid_cursor":           "a cursor page (after) cannot be combined with page or a sort other than -created_at — drop one, or use the previous page's x-next-cursor",
 	// Payouts (merchant cash-out): /payout_destinations and /payouts.
 	"payout_in_progress":               "a transfer from this wallet in this token is still on its way — follow the payout named by `payout_id` in the error body, and prepare the next one once it is confirmed or failed",
