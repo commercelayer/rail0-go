@@ -208,10 +208,10 @@ func SignerAddress(privateKey []byte) (string, error) {
 //
 // Every right-hand side is something the caller supplied or derived locally — never
 // the prepare response itself. FAIL-CLOSED on what cannot be compared: an unknown
-// operation, a capture/refund without an Amount, a payment with unknown Decimals, or
-// a missing `to` / rail0_contract refuses rather than skips. Only the chain (payment
-// with no chain_id), `from` (no signer given or no `from` in the transaction) and
-// paymentId (no usable rail0_id) comparisons are skipped.
+// operation, a capture/refund without an Amount, a payment with unknown Decimals or
+// with no chain_id, rail0_id or rail0_contract, or a missing `to` refuses rather than
+// skips. Only the `from` comparison is skipped: no signer given, or no `from` in the
+// transaction.
 func VerifyUnsignedTransaction(unsignedJSON string, signer string, want TxExpectation) error {
 	var tx unsignedTxHeader
 	if err := json.Unmarshal([]byte(unsignedJSON), &tx); err != nil {
@@ -226,7 +226,10 @@ func VerifyUnsignedTransaction(unsignedJSON string, signer string, want TxExpect
 		return refuse("transaction attaches native currency (value=%s); every RAIL0 operation is value-0", tx.Value)
 	}
 
-	if p.ChainID != 0 && tx.ChainID.String() != fmt.Sprint(p.ChainID) {
+	if p.ChainID == 0 {
+		return refuse("cannot check the transaction's chain without the payment's chain_id")
+	}
+	if tx.ChainID.String() != fmt.Sprint(p.ChainID) {
 		return refuse("transaction targets chain %s but this payment is on chain %d", tx.ChainID, p.ChainID)
 	}
 
@@ -350,11 +353,11 @@ func describeSelector(sel string) string {
 // the id always occupies bytes 4..36 of the calldata. A hostile gateway's most
 // profitable swap is approve(spender, MAX) on the token contract, which this rejects:
 // approve's first argument is a left-padded address, so it cannot be a rail0_id.
-// Skipped only when there is no usable rail0_id to compare against.
+// A payment without a usable rail0_id is refused: there would be nothing to compare with.
 func checkCalldataPaymentID(data, rail0ID string) error {
 	want := strings.TrimPrefix(strings.ToLower(rail0ID), "0x")
-	if len(want) != wordHexLen {
-		return nil
+	if _, err := hex.DecodeString(want); err != nil || len(want) != wordHexLen {
+		return refuse("cannot check which payment the call acts on without the payment's rail0_id")
 	}
 	raw := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(data)), "0x")
 	if len(raw) < selectorHexLen+wordHexLen {

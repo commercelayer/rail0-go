@@ -66,13 +66,14 @@ client := rail0.NewClient(rail0.ClientOptions{BaseURL: "https://api.rail0.xyz"})
 ctx := context.Background()
 
 // Authenticate (SIWE): this client is now authorized for the gated endpoints.
-key, _ := rail0.HexToPrivateKey("0x…")
+key, _ := rail0.HexToPrivateKey("0x…") // the buyer's key: a payment is created by its payer
+buyer, _ := rail0.SignerAddress(key)
 auth, _ := client.Auth.Login(ctx, key, "api.rail0.xyz")
 _ = auth.AccountID // "" for an account-less session (auth.Name too); auth.Admin is true only for an operator
 
-// Discover the merchant's wallets (each with its tokens nested) and pick one
-wallets, _ := client.Wallets.List(ctx, auth.AccountID)
-w := wallets.Data[0]   // a wallet
+// Discover the wallets the merchant accepts payments on (public) and pick one
+wallets, _ := client.PaymentMethods.List(ctx, rail0.PaymentMethodsQuery{AccountID: merchantAccountID})
+w := wallets[0]
 tk := w.Tokens[0].Token // one of its accepted tokens (token/chain)
 
 // Create a payment (flat params)
@@ -81,10 +82,13 @@ resp, _ := client.Payments.Create(ctx, rail0.CreatePaymentRequest{
     Mode:    "authorize",
     Amount:  "50.00", // human decimal amount
     Token:   string(tk.Address),
-    Payer:   "0xBuyer...",
+    Payer:   buyer, // must be the signed-in address
     Payee:   w.Address,
 })
 ```
+
+The whole flow, both parties and every signature included, is in
+[`examples/01-authorize-and-capture`](examples/01-authorize-and-capture/main.go).
 
 Already hold a JWT? Seed it with the `Token` option (or `client.SetToken(jwt)` later),
 instead of running the SIWE flow:

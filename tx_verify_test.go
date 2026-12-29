@@ -278,19 +278,25 @@ func TestVerifyFailsClosed(t *testing.T) {
 	}
 }
 
-// What the payment record cannot support is skipped — never the value check — and a
-// missing rail0_id is nothing to assert rather than a false alarm.
-func TestVerifySkipsOnlyWhatThePaymentCannotSupport(t *testing.T) {
-	sparse := TxExpectation{Payment: &Payment{Rail0Contract: Address(verifyContract)}, Operation: "void"}
-	if err := VerifyUnsignedTransaction(unsignedFor(t, "void", nil), "", sparse); err != nil {
-		t.Errorf("a sparse payment must not refuse a well-formed transaction: %v", err)
-	}
-	if err := VerifyUnsignedTransaction(unsignedFor(t, "void", map[string]any{"value": 1}), "", sparse); err == nil {
-		t.Error("a sparse payment still must reject a non-zero value")
-	}
-	for _, id := range []string{"", "0x", "not-an-id", "0xabc"} {
-		if err := checkCalldataPaymentID("0xdeadbeef", id); err != nil {
-			t.Errorf("checkCalldataPaymentID(_, %q) = %v, want nil", id, err)
+// A payment record that cannot back a comparison refuses: it is never skipped.
+func TestVerifyRefusesAPaymentItCannotCompare(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Payment)
+		want   string
+	}{
+		{"chain_id", func(p *Payment) { p.ChainID = 0 }, "without the payment's chain_id"},
+		{"no rail0_id", func(p *Payment) { p.Rail0Id = "" }, "without the payment's rail0_id"},
+		{"short rail0_id", func(p *Payment) { p.Rail0Id = "0xabc" }, "without the payment's rail0_id"},
+		{"rail0_id not hex", func(p *Payment) { p.Rail0Id = "0x" + strings.Repeat("zz", 32) }, "without the payment's rail0_id"},
+	} {
+		want := expectation("void", "")
+		p := *want.Payment
+		tc.change(&p)
+		want.Payment = &p
+		err := VerifyUnsignedTransaction(unsignedFor(t, "void", nil), "", want)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
 		}
 	}
 }

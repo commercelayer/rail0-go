@@ -1,4 +1,8 @@
-// One-shot charge flow: authorize + capture in a single transaction.
+// One-step payment: a charge authorizes and captures in a single transaction.
+//
+//	BUYER_PRIVATE_KEY=0x… MERCHANT_PRIVATE_KEY=0x… go run ./examples/02-charge
+//
+// It moves real funds on the chain below.
 
 package main
 
@@ -6,57 +10,93 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 
 	rail0 "github.com/commercelayer/rail0-go"
 )
 
+const (
+	gateway = "https://api.rail0.xyz"
+	domain  = "api.rail0.xyz"
+
+	chainID  = 5042 // Arc; Arc Testnet is 5042002
+	usdc     = "0x3600000000000000000000000000000000000000"
+	decimals = 6
+	amount   = "25.00"
+)
+
+// session signs in with the private key held in an environment variable. It returns the
+// client that carries the session, the key and its address.
+func session(ctx context.Context, env string) (*rail0.Client, []byte, string) {
+	key, err := rail0.HexToPrivateKey(os.Getenv(env))
+	check(env, err)
+	address, err := rail0.SignerAddress(key)
+	check(env, err)
+	client := rail0.NewClient(rail0.ClientOptions{BaseURL: gateway})
+	_, err = client.Auth.Login(ctx, key, domain)
+	check("login with "+env, err)
+	return client, key, address
+}
+
+// settled waits for the outcome of a submit, which only queues the broadcast. Settled is not
+// success, so the status is compared.
+func settled(ctx context.Context, client *rail0.Client, id, want string) {
+	payment, err := client.Payments.WaitUntilSettled(ctx, id)
+	check("wait", err)
+	if payment.Status != want {
+		log.Fatalf("payment is %s, want %s", payment.Status, want)
+	}
+	fmt.Println(want)
+}
+
+func check(step string, err error) {
+	if err != nil {
+		log.Fatalf("%s: %v", step, err) // an *rail0.APIError carries Code and Hint()
+	}
+}
+
 func main() {
 	ctx := context.Background()
-	// /payments is SIWE-gated — authenticate first. Seed a JWT you hold (below), or run
-	// client.Auth.Login(ctx, key, "api.rail0.xyz"), which stashes the token on this client.
-	client := rail0.NewClient(rail0.ClientOptions{
-		BaseURL: "https://api.rail0.xyz",
-		Token:   "<jwt>", // Authorization: Bearer <jwt>
-	})
 
-	createResp, err := client.Payments.Create(ctx, rail0.CreatePaymentRequest{
-		ChainID: 8453,
+	// Each party has its own session: only the payer may create the payment, only the payee
+	// may broadcast it.
+	buyer, buyerKey, buyerAddress := session(ctx, "BUYER_PRIVATE_KEY")
+	merchant, merchantKey, merchantAddress := session(ctx, "MERCHANT_PRIVATE_KEY")
+
+	// The buyer creates the payment.
+	created, err := buyer.Payments.Create(ctx, rail0.CreatePaymentRequest{
+		ChainID: chainID,
 		Mode:    "charge",
-		Amount:  "25.00",
-		Token:   "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
-		Payer:   "0xBuyerAddress000000000000000000000000000000",
-		Payee:   "0xMerchantAddress0000000000000000000000000000",
+		Amount:  amount,
+		Token:   usdc,
+		Payer:   buyerAddress,
+		Payee:   merchantAddress,
 	})
-	if err != nil {
-		log.Fatalf("CreatePayment: %v", err)
-	}
-	fmt.Printf("Payment ID: %s\n", createResp.Rail0Id)
+	check("create", err)
+	id := created.Rail0Id
+	fmt.Println("payment", id)
 
-	// Payer signs and submits signature. Sign returns the updated payment.
-	signedPayment, err := client.Payments.Sign(ctx, createResp.Rail0Id, rail0.PayerSignatureRequest{
-		Signature: "0x...",
+	// The buyer signs it. The payload is checked against the buyer's own terms first.
+	units, err := rail0.ToBaseUnits(amount, decimals)
+	check("amount", err)
+	sig, err := rail0.SignSigningPayloadFor(created.SigningPayload, buyerKey, rail0.PayloadExpectation{
+		ChainID: chainID, Token: usdc, To: created.Rail0Contract, Value: units,
 	})
-	if err != nil {
-		log.Fatalf("Sign: %v", err)
-	}
-	fmt.Printf("Payment status: %s\n", signedPayment.Status)
+	check("sign", err)
+	_, err = buyer.Payments.Sign(ctx, id, rail0.PayerSignatureRequest{Signature: rail0.PackSignature(sig)})
+	check("deposit the signature", err)
 
-	// Payee gets the unsigned charge tx
-	chargePayload, err := client.Payments.ChargePrepare(ctx, createResp.Rail0Id)
-	if err != nil {
-		log.Fatalf("ChargePayload: %v", err)
-	}
+	// The record every prepared transaction is checked against before the key signs it.
+	payment, err := merchant.Payments.Get(ctx, id)
+	check("get", err)
 
-	// Payee signs offline → SIGNED_TX
-	signedTx := "0x02f8ab" // placeholder
-	_ = chargePayload
-
-	// Submit signed tx
-	chargeSubmit, err := client.Payments.Charge(ctx, createResp.Rail0Id,
-		rail0.SubmitTransactionRequest{SignedTransaction: signedTx})
-	if err != nil {
-		log.Fatalf("Charge: %v", err)
-	}
-	fmt.Printf("Charge enqueued: tx=%s status=%s\n", chargeSubmit.ID, chargeSubmit.Status)
-	// poll until status == "charged": client.Payments.Get(ctx, createResp.Rail0Id)
+	// The merchant prepares, signs and submits the charge.
+	charge, err := merchant.Payments.ChargePrepare(ctx, id)
+	check("prepare the charge", err)
+	chargeTx, err := rail0.SignTransactionFor(charge.UnsignedTransaction, merchantKey,
+		rail0.TxExpectation{Payment: payment, Operation: "charge"})
+	check("sign the charge", err)
+	_, err = merchant.Payments.Charge(ctx, id, rail0.SubmitTransactionRequest{SignedTransaction: chargeTx})
+	check("submit the charge", err)
+	settled(ctx, merchant, id, "charged")
 }
