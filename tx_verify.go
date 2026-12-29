@@ -41,7 +41,7 @@ type TxExpectation struct {
 	// MaxFeeWei is the most the transaction's network fee may reach, in the chain's native
 	// base unit; nil = no check. Signing is refused when gas_limit × max_fee_per_gas exceeds
 	// it, or when either is missing. On Arc the native token is USDC with 18 decimals HERE
-	// (its ERC-20 side has 6): 0.05 USDC is 50000000000000000.
+	// (its ERC-20 side has 6): 0.20 USDC is 200000000000000000.
 	MaxFeeWei *big.Int
 }
 
@@ -729,7 +729,7 @@ type PayoutTransferExpectation struct {
 	// MaxFeeWei is the most the transaction's network fee may reach, in the chain's native
 	// base unit; OPTIONAL, nil = no check. Signing is refused when gas_limit × max_fee_per_gas exceeds
 	// it, or when either is missing. On Arc the native token is USDC with 18 decimals HERE
-	// (its ERC-20 side has 6): 0.05 USDC is 50000000000000000.
+	// (its ERC-20 side has 6): 0.20 USDC is 200000000000000000.
 	MaxFeeWei *big.Int
 }
 

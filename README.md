@@ -1334,10 +1334,11 @@ The checks above bind what the transaction does, not what it costs. Set `MaxFeeW
 transaction missing either field is refused too; without one, nothing is checked.
 
 The unit is the chain's native base unit. **On Arc the native token is USDC with 18
-decimals**, not the 6 of its ERC-20 side: 0.05 USDC is `50000000000000000`.
+decimals**, not the 6 of its ERC-20 side: 0.20 USDC is `200000000000000000`.
+Gas prices move, so leave a margin: on Arc Testnet this ceiling has been seen above 0.08 USDC.
 
 ```go
-maxFee, _ := rail0.ToBaseUnits("0.05", 18)
+maxFee, _ := rail0.ToBaseUnits("0.20", 18)
 limit, _ := new(big.Int).SetString(maxFee, 10)
 raw, err := rail0.SignTransactionFor(tx.UnsignedTransaction, key, rail0.TxExpectation{
     Payment: payment, Operation: "capture", Amount: "10.50", MaxFeeWei: limit,
