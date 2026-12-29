@@ -53,7 +53,7 @@ jobs:
           echo "::error::releases run from main only (got ${GITHUB_REF})"
           exit 1
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # history (the commit that set the version) and tags
 
@@ -126,7 +126,7 @@ jobs:
       contents: read
       pull-requests: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.commit }}
           sparse-checkout: .github
