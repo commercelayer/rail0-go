@@ -6,6 +6,10 @@ import (
 	"time"
 )
 
+// CodeUnknownError is APIError.Code when the error answer carries no code of its own: a
+// proxy's HTML page, an empty body.
+const CodeUnknownError = "unknown_error"
+
 // APIError is returned when the RAIL0 API responds with a non-2xx status code.
 //
 // The gateway's error body carries a code/title/detail triple; this mirrors it.
@@ -16,7 +20,8 @@ type APIError struct {
 	// Status is the HTTP status code (e.g. 404, 409, 422).
 	Status int
 	// Code is the machine-readable error identifier and the only field to branch on,
-	// e.g. "amount_exceeds_refundable" or "insufficient_token_balance".
+	// e.g. "amount_exceeds_refundable" or "insufficient_token_balance";
+	// CodeUnknownError when the answer has none.
 	Code string
 	// Title is a short label for the failure, e.g. "Not enough balance".
 	Title string
@@ -33,11 +38,13 @@ type APIError struct {
 	Reason string
 	// RetryAfter is how long to wait before retrying, parsed from the response's
 	// Retry-After header. Set on a 429 (rate limited) — 0 when the header is absent
-	// or unparseable. The client retries automatically only when RetryOn429 is set.
+	// or unparseable, or asks for more than a day. The client retries automatically only
+	// when RetryOn429 is set.
 	RetryAfter time.Duration
-	// Body is the raw response body. Most error bodies are fully described by the fields
-	// above; it is kept for the endpoints whose ERROR response carries data — GET /health
-	// answers 503 with the full health report when its database is down.
+	// Body is the raw response body, nothing removed. Most error bodies are fully
+	// described by the fields above; it is kept for those that carry more: a 409
+	// payout_in_progress names the payout in `payout_id`, and GET /health answers 503 with
+	// the full health report when its database is down.
 	Body json.RawMessage
 }
 
