@@ -122,6 +122,11 @@ func TestDescribeErrorCoversTheGatewayCodes(t *testing.T) {
 		"minimum_too_high",
 		// refund reason/note, email notifications, nonce conflict
 		"unknown_refund_reason", "invalid_refund_note", "invalid_email_notifications", "nonce_conflict",
+		// gateway 1.3.0: payouts, session, payment windows, operator routes
+		"payout_in_progress", "payout_fee_above_prepared", "fee_changed",
+		"token_expired", "token_revoked", "invalid_token", "missing_authorization", "account_required",
+		"foreign_transaction_hash", "invalid_payment_windows", "default_payment_method", "invalid_cursor",
+		"write_mode_required", "catalog_reload_disabled",
 	} {
 		if DescribeError(code) == "" {
 			t.Errorf("expected a hint for %s", code)

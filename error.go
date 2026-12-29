@@ -215,7 +215,23 @@ var errorHints = map[string]string{
 	// gateway at all.
 	"forbidden":              "not permitted for this session — typically the operator grant, a resource owned by another account, or a transaction signed by the wrong wallet",
 	"payment_already_exists": "a payment with this id already exists on-chain",
+	// Session
+	"token_expired":         "the session token has expired — sign in again",
+	"token_revoked":         "this session was signed out — sign in again",
+	"invalid_token":         "the bearer token could not be verified — sign in again",
+	"missing_authorization": "this endpoint needs a session — sign in first",
+	"account_required":      "the signed-in wallet is not attached to an account, and this endpoint needs one",
+	// Operator routes (client.Admin)
+	"write_mode_required":      "this operator session is read-only — switch write mode on, then retry",
+	"catalog_reload_disabled":  "in production the chain catalogue is refreshed by a restart",
+	"foreign_transaction_hash": "the reported transaction exists on-chain but does not operate on this payment — check that it is the hash of the transaction you just broadcast",
+	"invalid_payment_windows":  "a payment window is out of bounds, or the refund window does not exceed the authorization window by at least a day",
+	"default_payment_method":   "the wallet's default payment method cannot be unset directly — make another token the default first",
+	"invalid_cursor":           "a cursor page (after) cannot be combined with page or a sort other than -created_at — drop one, or use the previous page's x-next-cursor",
 	// Payouts (merchant cash-out): /payout_destinations and /payouts.
+	"payout_in_progress":               "a transfer from this wallet in this token is still on its way — follow the payout named by `payout_id` in the error body, and prepare the next one once it is confirmed or failed",
+	"payout_fee_above_prepared":        "the signed transfer allows a higher network fee than the prepared one, and on this chain the fee is paid in the payout token — sign it with the prepared fee, or prepare the payout again",
+	"fee_changed":                      "the network fee moved while the payout was being prepared — prepare it again",
 	"confirmation_required":            "set ConfirmDetails to true once the merchant has checked the address, network, token and minimum deposit at the venue (PayoutDetailsConfirmationText) — required to register a destination or change its minimum",
 	"invalid_amount":                   "min_amount is base units: digits only, below 2^120",
 	"unknown_chain":                    "the chain id is not one the gateway has active — see GET /blockchains",
