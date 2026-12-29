@@ -6,6 +6,10 @@ import (
 	"time"
 )
 
+// CodeUnknownError is APIError.Code when the error answer carries no code of its own: a
+// proxy's HTML page, an empty body.
+const CodeUnknownError = "unknown_error"
+
 // APIError is returned when the RAIL0 API responds with a non-2xx status code.
 //
 // The gateway's error body carries a code/title/detail triple; this mirrors it.
@@ -16,7 +20,8 @@ type APIError struct {
 	// Status is the HTTP status code (e.g. 404, 409, 422).
 	Status int
 	// Code is the machine-readable error identifier and the only field to branch on,
-	// e.g. "amount_exceeds_refundable" or "insufficient_token_balance".
+	// e.g. "amount_exceeds_refundable" or "insufficient_token_balance";
+	// CodeUnknownError when the answer has none.
 	Code string
 	// Title is a short label for the failure, e.g. "Not enough balance".
 	Title string
@@ -33,11 +38,13 @@ type APIError struct {
 	Reason string
 	// RetryAfter is how long to wait before retrying, parsed from the response's
 	// Retry-After header. Set on a 429 (rate limited) — 0 when the header is absent
-	// or unparseable. The client retries automatically only when RetryOn429 is set.
+	// or unparseable, or asks for more than a day. The client retries automatically only
+	// when RetryOn429 is set.
 	RetryAfter time.Duration
-	// Body is the raw response body. Most error bodies are fully described by the fields
-	// above; it is kept for the endpoints whose ERROR response carries data — GET /health
-	// answers 503 with the full health report when its database is down.
+	// Body is the raw response body, nothing removed. Most error bodies are fully
+	// described by the fields above; it is kept for those that carry more: a 409
+	// payout_in_progress names the payout in `payout_id`, and GET /health answers 503 with
+	// the full health report when its database is down.
 	Body json.RawMessage
 }
 
@@ -208,7 +215,23 @@ var errorHints = map[string]string{
 	// gateway at all.
 	"forbidden":              "not permitted for this session — typically the operator grant, a resource owned by another account, or a transaction signed by the wrong wallet",
 	"payment_already_exists": "a payment with this id already exists on-chain",
+	// Session
+	"token_expired":         "the session token has expired — sign in again",
+	"token_revoked":         "this session was signed out — sign in again",
+	"invalid_token":         "the bearer token could not be verified — sign in again",
+	"missing_authorization": "this endpoint needs a session — sign in first",
+	"account_required":      "the signed-in wallet is not attached to an account, and this endpoint needs one",
+	// Operator routes (client.Admin)
+	"write_mode_required":      "this operator session is read-only — switch write mode on, then retry",
+	"catalog_reload_disabled":  "in production the chain catalogue is refreshed by a restart",
+	"foreign_transaction_hash": "the reported transaction exists on-chain but does not operate on this payment — check that it is the hash of the transaction you just broadcast",
+	"invalid_payment_windows":  "a payment window is out of bounds, or the refund window does not exceed the authorization window by at least a day",
+	"default_payment_method":   "the wallet's default payment method cannot be unset, disabled or removed directly — make another token the default first",
+	"invalid_cursor":           "a cursor page (after) cannot be combined with page or a sort other than -created_at — drop one, or use the previous page's x-next-cursor",
 	// Payouts (merchant cash-out): /payout_destinations and /payouts.
+	"payout_in_progress":               "a transfer from this wallet in this token is still on its way — follow the payout named by `payout_id` in the error body, and prepare the next one once it is confirmed or failed",
+	"payout_fee_above_prepared":        "the signed transfer allows a higher network fee than the prepared one, and on this chain the fee is paid in the payout token — sign it with the prepared fee, or prepare the payout again",
+	"fee_changed":                      "the network fee moved while the payout was being prepared — prepare it again",
 	"confirmation_required":            "set ConfirmDetails to true once the merchant has checked the address, network, token and minimum deposit at the venue (PayoutDetailsConfirmationText) — required to register a destination or change its minimum",
 	"invalid_amount":                   "min_amount is base units: digits only, below 2^120",
 	"unknown_chain":                    "the chain id is not one the gateway has active — see GET /blockchains",

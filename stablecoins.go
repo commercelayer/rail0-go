@@ -78,9 +78,18 @@ var Stablecoins = map[string]ChainStablecoins{
 	"celo": {
 		ChainID: 42220,
 		Tokens: map[string]StablecoinInfo{
-			"USDC": {Address: "0xcebA9300f2b948710d2De3250b7Ad3e4aFb0e50a", Decimals: 6, EIP3009: true},
+			"USDC": {Address: "0xcebA9300f2b948710d2653dD7B07f33A8B32118C", Decimals: 6, EIP3009: true},
 			"cUSD": {Address: "0x765DE816845861e75A25fCA122bb6898B8B1282a", Decimals: 18, EIP3009: true},
 			"cEUR": {Address: "0xD8763CBa276a3738E6DE85b4b3bF5FDed6D6cA73", Decimals: 18, EIP3009: true},
+		},
+	},
+	// Arc mainnet, the chain RAIL0 runs on in production. USDC is the ERC-20 side of the
+	// chain's native token: 6 decimals here, 18 as gas.
+	"arc": {
+		ChainID: 5042,
+		Tokens: map[string]StablecoinInfo{
+			"USDC": {Address: "0x3600000000000000000000000000000000000000", Decimals: 6, EIP3009: true, EIP2612: true},
+			"EURC": {Address: "0xbEf5f6d51CB62b58e6A8f77868681825C6fe21c1", Decimals: 6, EIP3009: true, EIP2612: true},
 		},
 	},
 	// Arc Testnet — FiatTokenV2 (Circle): both EIP-3009 and EIP-2612 confirmed on-chain
@@ -135,7 +144,8 @@ type StablecoinToken struct {
 }
 
 // ChainInfo returns the registry entry for a chain and whether it was found.
-// Supported chain names: "ethereum", "base", "polygon", "arbitrumOne", "optimism", "avalanche", "celo".
+// Chain names: "ethereum", "base", "polygon", "arbitrumOne", "optimism", "avalanche",
+// "celo", "arc", and the testnets "arc-testnet", "celo-sepolia", "ethereum-sepolia".
 func ChainInfo(chain string) (ChainStablecoins, bool) {
 	c, ok := Stablecoins[chain]
 	return c, ok

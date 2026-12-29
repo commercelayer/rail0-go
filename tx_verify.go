@@ -38,6 +38,11 @@ type TxExpectation struct {
 	Payment   *Payment
 	Operation string
 	Amount    string
+	// MaxFeeWei is the most the transaction's network fee may reach, in the chain's native
+	// base unit; nil = no check. Signing is refused when gas_limit × max_fee_per_gas exceeds
+	// it, or when either is missing. On Arc the native token is USDC with 18 decimals HERE
+	// (its ERC-20 side has 6): 0.05 USDC is 50000000000000000.
+	MaxFeeWei *big.Int
 }
 
 // rail0PaymentTuple is RAIL0.sol's `Payment` struct as the ABI encodes it: payer,
@@ -119,6 +124,34 @@ type unsignedTxHeader struct {
 	To      string          `json:"to"`
 	Value   json.RawMessage `json:"value"`
 	Data    string          `json:"data"`
+	// Raw for the same reason; read by checkMaxFee only.
+	GasLimit     json.RawMessage `json:"gas_limit"`
+	MaxFeePerGas json.RawMessage `json:"max_fee_per_gas"`
+}
+
+// checkMaxFee refuses a transaction whose network fee could exceed maxFeeWei: gas_limit ×
+// max_fee_per_gas, the most the chain can charge for it. nil = the caller set no limit.
+// Fail-closed: with a limit, a fee that cannot be computed refuses.
+func checkMaxFee(tx unsignedTxHeader, maxFeeWei *big.Int) error {
+	if maxFeeWei == nil {
+		return nil
+	}
+	fee := big.NewInt(1)
+	for _, f := range []struct {
+		name string
+		raw  json.RawMessage
+	}{{"gas_limit", tx.GasLimit}, {"max_fee_per_gas", tx.MaxFeePerGas}} {
+		digits := strings.Trim(string(f.raw), `"`)
+		if !isDigits(digits) {
+			return refuse("the network fee cannot be checked against your limit: the transaction has no valid %s", f.name)
+		}
+		n, _ := new(big.Int).SetString(digits, 10)
+		fee.Mul(fee, n)
+	}
+	if fee.Cmp(maxFeeWei) > 0 {
+		return refuse("the network fee could reach %s wei, above your limit of %s", fee, maxFeeWei)
+	}
+	return nil
 }
 
 // isZeroNativeValue accepts the encodings a zero native value legitimately arrives in
@@ -170,7 +203,8 @@ func SignerAddress(privateKey []byte) (string, error) {
 //     from two payments;
 //  6. the 4-byte selector is the RAIL0 function for the operation, and for capture
 //     and refund the amount word equals Amount scaled by the payment's Decimals;
-//  7. the paymentId word is the payment's rail0_id.
+//  7. the paymentId word is the payment's rail0_id;
+//  8. with a MaxFeeWei, the network fee cannot exceed it.
 //
 // Every right-hand side is something the caller supplied or derived locally — never
 // the prepare response itself. FAIL-CLOSED on what cannot be compared: an unknown
@@ -221,7 +255,10 @@ func VerifyUnsignedTransaction(unsignedJSON string, signer string, want TxExpect
 	if err := checkCalldataCall(tx.Data, want.Operation, wantUnits); err != nil {
 		return err
 	}
-	return checkCalldataPaymentID(tx.Data, string(p.Rail0Id))
+	if err := checkCalldataPaymentID(tx.Data, string(p.Rail0Id)); err != nil {
+		return err
+	}
+	return checkMaxFee(tx, want.MaxFeeWei)
 }
 
 // expectedAmountUnits scales the human Amount the CALLER typed by the payment's token
@@ -674,7 +711,7 @@ const ERC20TransferSignature = "transfer(address,uint256)"
 var ERC20TransferSelector = hex.EncodeToString(crypto.Keccak256([]byte(ERC20TransferSignature))[:4])
 
 // PayoutTransferExpectation is the transfer the caller expects a prepared payout to
-// be. Every field is REQUIRED: VerifyPayoutTransfer refuses rather than skips a check
+// be. Every field but MaxFeeWei is REQUIRED: VerifyPayoutTransfer refuses rather than skips a check
 // it cannot make. Build it from a destination you read yourself with
 // PayoutTransferExpectationFor.
 type PayoutTransferExpectation struct {
@@ -686,6 +723,11 @@ type PayoutTransferExpectation struct {
 	To Address
 	// Base units (digits only); the transfer's amount must equal it.
 	Amount Uint256String
+	// MaxFeeWei is the most the transaction's network fee may reach, in the chain's native
+	// base unit; OPTIONAL, nil = no check. Signing is refused when gas_limit × max_fee_per_gas exceeds
+	// it, or when either is missing. On Arc the native token is USDC with 18 decimals HERE
+	// (its ERC-20 side has 6): 0.05 USDC is 50000000000000000.
+	MaxFeeWei *big.Int
 }
 
 // PayoutTransferExpectationFor is the expectation for a transfer of amount (base
@@ -714,7 +756,8 @@ func PayoutTransferExpectationFor(dest *PayoutDestination, amount Uint256String)
 //  7. the calldata is EXACTLY 68 bytes: selector 0xa9059cbb, the recipient as a
 //     left-padded address word equal to want.To (non-zero padding refuses), and the
 //     amount word equal to want.Amount. Anything trailing refuses: the token would
-//     ignore it, but it is not the transaction the gateway described.
+//     ignore it, but it is not the transaction the gateway described;
+//  8. with a MaxFeeWei, the network fee cannot exceed it.
 func VerifyPayoutTransfer(unsignedJSON string, signer string, want PayoutTransferExpectation) error {
 	if want.ChainID <= 0 {
 		return refuse("the payout's chain is unknown, so the transaction's chain cannot be checked")
@@ -749,7 +792,10 @@ func VerifyPayoutTransfer(unsignedJSON string, signer string, want PayoutTransfe
 	if !strings.EqualFold(tx.To, string(want.Token)) {
 		return refuse("transaction is addressed to %s but the payout's token is %s", tx.To, want.Token)
 	}
-	return checkTransferCalldata(tx.Data, want, wantAmount)
+	if err := checkTransferCalldata(tx.Data, want, wantAmount); err != nil {
+		return err
+	}
+	return checkMaxFee(tx, want.MaxFeeWei)
 }
 
 // checkTransferCalldata asserts data is transfer(want.To, wantAmount) and nothing else.

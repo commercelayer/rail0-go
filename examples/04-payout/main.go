@@ -110,21 +110,14 @@ func main() {
 	fmt.Printf("Payout %s: %s, tx %s\n", payout.ID, payout.Status, payout.TransactionHash)
 }
 
-// waitSettled polls a payout until it is confirmed or failed.
+// waitSettled waits until a payout is confirmed, and makes a failed one an error.
 func waitSettled(ctx context.Context, client *rail0.Client, id string) (*rail0.Payout, error) {
-	deadline := time.Now().Add(15 * time.Minute)
-	for time.Now().Before(deadline) {
-		p, err := client.Payouts.Get(ctx, id)
-		if err != nil {
-			return nil, fmt.Errorf("Payouts.Get: %w", err)
-		}
-		switch p.Status {
-		case rail0.PayoutStatusConfirmed:
-			return p, nil
-		case rail0.PayoutStatusFailed:
-			return p, fmt.Errorf("payout %s failed: %s (%s)", p.ID, p.ErrorCode, p.ErrorDetail)
-		}
-		time.Sleep(5 * time.Second)
+	p, err := client.Payouts.WaitUntilSettled(ctx, id, rail0.WaitOptions{Timeout: 15 * time.Minute, Interval: 5 * time.Second})
+	if err != nil {
+		return nil, fmt.Errorf("Payouts.WaitUntilSettled: %w", err)
 	}
-	return nil, fmt.Errorf("payout %s not settled after 15 minutes", id)
+	if p.Status == rail0.PayoutStatusFailed {
+		return p, fmt.Errorf("payout %s failed: %s (%s)", p.ID, p.ErrorCode, p.ErrorDetail)
+	}
+	return p, nil
 }

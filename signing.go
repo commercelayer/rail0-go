@@ -101,16 +101,14 @@ type SignPaymentParams struct {
 //  Helper: private key conversion
 // ================================================================
 
-// HexToPrivateKey decodes a 0x-prefixed or raw 64-char hex string into 32 raw bytes
-// suitable for use as PrivateKey in SignPaymentParams or SignTransferWithAuthorization.
+// HexToPrivateKey decodes a private key, exactly 64 hex characters with or without a 0x
+// prefix, into the 32 raw bytes every signing function here takes. The error never quotes
+// any part of the input.
 func HexToPrivateKey(hexKey string) ([]byte, error) {
 	h := strings.TrimPrefix(hexKey, "0x")
 	b, err := hex.DecodeString(h)
-	if err != nil {
-		return nil, fmt.Errorf("rail0: invalid private key hex: %w", err)
-	}
-	if len(b) != 32 {
-		return nil, errors.New("rail0: private key must be exactly 32 bytes")
+	if err != nil || len(b) != 32 {
+		return nil, errors.New("rail0: invalid private key: it must be 64 hex characters, with or without 0x")
 	}
 	return b, nil
 }

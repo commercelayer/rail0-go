@@ -160,6 +160,26 @@ overrides it.
 client.SetToken(resp.Token) // apply a token to an already-built client
 ```
 
+**Signing up.** A merchant account starts from a request and is created when its emailed
+link is claimed with the wallet the request names. Both calls are sent without the
+client's session, whatever it holds.
+
+```go
+// The gateway emails a link; Status is always "check_your_email".
+// 404 where the gateway has self-service sign-up switched off.
+_, err := client.Auth.Signup(ctx, rail0.SignupRequest{
+    Name: "My shop", Email: "me@example.com", Address: walletAddress,
+})
+
+// linkToken is what follows the "#" in the link (a sign-up's or an operator's invite);
+// termsVersion is the version of the terms the merchant accepted. The key must be the
+// one of the wallet in the request. The client then holds the account's session.
+session, err := client.Auth.ClaimWithKey(ctx, key, "app.rail0.xyz", linkToken, termsVersion)
+```
+
+With a wallet that signs elsewhere, use `Auth.Claim` with a SIWE message whose statement is
+`Claim this RAIL0 merchant account with this wallet`.
+
 ## Catalog (public)
 
 ```go
@@ -344,15 +364,32 @@ for page.Meta.Links.Next != "" {
 }
 ```
 
-**Cursor paging** (`Payments.List`, `Payouts.List`). Set `After` to walk the collection
-newest first at a constant cost per page, with no total count: start with an empty
-`After`, then pass each page's `Meta.NextCursor` back until it comes back empty (the last
-page). `NextCursor` is read from the `x-next-cursor` header, or from the `Link` next's
-`after` when that header is missing. `Page`, and any `Sort` other than `-created_at`, are
-refused beside `After` (`422 invalid_cursor`). Without `After`, page numbers work as above.
+To read every row, range over `All` (`Payments`, `Payouts`, `Events`). It takes the filters
+of `List`, reads one page at a time as the loop goes on, and walks by cursor, so it takes no
+`Page`. An error is yielded once and ends the loop: the rows before it are not the whole
+list.
 
 ```go
-params := rail0.ListPayoutsParams{PerPage: 100}
+for payment, err := range client.Payments.All(ctx, rail0.ListPaymentsParams{Status: "captured", PerPage: 100}) {
+    if err != nil {
+        return err
+    }
+    // … payment …
+}
+```
+
+**Cursor paging** (`Payments.List`, `Payouts.List`) is the same walk by hand: newest
+first, at a constant cost per page, with no total count. Start with `Cursor: true` and an
+empty `After`: the request then carries an empty `after`, which is what asks the gateway for
+the first cursor page. Then pass each page's `Meta.NextCursor` back as `After` until it comes back
+empty (the last page). Without `Cursor` the first page is a numbered one and carries no
+`NextCursor`. `NextCursor` is read from the `x-next-cursor` header, or from the `Link` next's
+`after` when that header is missing. `Page`, and any `Sort` other than `-created_at`, are
+refused beside a cursor (`422 invalid_cursor`). With neither `Cursor` nor `After`, page
+numbers work as above.
+
+```go
+params := rail0.ListPayoutsParams{PerPage: 100, Cursor: true}
 for {
     page, err := client.Payouts.List(ctx, params)
     if err != nil { … }
@@ -436,6 +473,15 @@ for _, p := range open.Data {
     if p.InFlight {
         continue // skip in a bulk capture/void
     }
+}
+
+// After a submit, wait until nothing is in flight: reads at once, then every 3s for at
+// most 300s (rail0.WaitOptions changes both). Settled is not succeeded: a transaction
+// that failed settles the payment too, so read Status and LastErrorCode.
+payment, err := client.Payments.WaitUntilSettled(ctx, paymentID)
+var waitErr *rail0.WaitTimeoutError
+if errors.As(err, &waitErr) {
+    // Not settled yet. It may still complete: waitErr.Payment is the last one read.
 }
 
 // Get (embeds transactions)
@@ -1009,15 +1055,20 @@ word) + the amount — 68 bytes, nothing trailing. Every expectation field is re
 (fail-closed). `SignAndSubmit` / `PrepareAndSubmit` read the destination **again** rather
 than trusting the prepare response, and `PrepareAndSubmit` also holds a decimal `Amount`
 to the base units it scales from the public token catalog. A refusal is an error starting
-`rail0: refusing to sign:` and no signature exists.
+`rail0: refusing to sign:` and no signature exists. `MaxFeeWei`, on the expectation or on
+the request given to `PrepareAndSubmit`, also [caps the network fee](#capping-the-network-fee).
 
 ### After the submit
 
 - **A submit that fails may still have sent the transfer** (a timeout, a cut connection, a
   `5xx`). `SignAndSubmit` / `PrepareAndSubmit` then return a `*rail0.PayoutSubmitError`
-  whose `PayoutID` is what to look at with `client.Payouts.Get` **before** sending again: a
-  new prepare is refused only while the signed payout is still `pending`, so calling
-  `PrepareAndSubmit` again once it was broadcast pays twice.
+  whose `PayoutID` is what to look at with `client.Payouts.Get` **before** sending again:
+  calling `PrepareAndSubmit` again once the first transfer is confirmed pays twice.
+- `client.Payouts.WaitUntilSettled(ctx, id)` reads the payout until it is `confirmed` or
+  `failed` and returns it, on the same terms as `Payments.WaitUntilSettled`.
+- While a transfer from the same wallet in the same token is on its way, every prepare is
+  refused with `409 payout_in_progress`; the error's `Body` names that payout in
+  `payout_id`. Prepare again once it is settled.
 - A node refusal is a `502` (`insufficient_gas_funds`, …): the payout stays `pending`
   but **signed** — `client.Payouts.Resend(ctx, id)` re-broadcasts the same bytes (same
   nonce, so it can be mined once at most). A signed payout cannot be re-prepared or
@@ -1271,6 +1322,24 @@ calldata binding to this payment's id and operation is what closes a swapped
 transaction. `SignTransaction` (no expectation) still signs blindly and is
 **deprecated**.
 
+#### Capping the network fee
+
+The checks above bind what the transaction does, not what it costs. Set `MaxFeeWei` on
+`TxExpectation` or `PayoutTransferExpectation` to refuse one whose fee could go too high:
+`gas_limit × max_fee_per_gas`, the most the chain can charge. With a limit set, a
+transaction missing either field is refused too; without one, nothing is checked.
+
+The unit is the chain's native base unit. **On Arc the native token is USDC with 18
+decimals**, not the 6 of its ERC-20 side: 0.05 USDC is `50000000000000000`.
+
+```go
+maxFee, _ := rail0.ToBaseUnits("0.05", 18)
+limit, _ := new(big.Int).SetString(maxFee, 10)
+raw, err := rail0.SignTransactionFor(tx.UnsignedTransaction, key, rail0.TxExpectation{
+    Payment: payment, Operation: "capture", Amount: "10.50", MaxFeeWei: limit,
+})
+```
+
 **The gateway builds the payload; you sign it verbatim.** Only the gateway knows
 which contract version a payment lives on, and the version selects the typehash
 (`primaryType`) and the domain. `SignSigningPayloadFor` takes both from the payload, so
@@ -1289,7 +1358,10 @@ low-level escape hatches for talking to an EIP-3009 token outside a RAIL0 paymen
 ### Stablecoin registry
 
 `ChainInfo(chain)`, `EIP3009Tokens(chain)`, and `EIP2612Tokens(chain)` expose a
-static registry of known stablecoins per chain (RAIL0 requires EIP-3009 support).
+static registry of known stablecoins per chain (RAIL0 requires EIP-3009 support). Arc
+mainnet is `arc` (chain id 5042), its testnet `arc-testnet`. USDC on `celo` is
+`0xcebA9300f2b948710d2653dD7B07f33A8B32118C`: the address listed up to v1.13.1 was wrong, with
+no contract behind it.
 
 ## Amounts
 
@@ -1301,7 +1373,7 @@ b, _ := rail0.ToBaseUnits("1.50", 6) // "1500000" (USDC has 6 decimals)
 rail0.FormatAmount("1500000", 6)      // "1.5"     (trailing zeros trimmed)
 ```
 
-More fractional digits than the token has is an **error**, not a truncation: the gateway 422s an amount a token cannot express, so dropping the extra digits would send a different amount than you wrote. A malformed amount errors too.
+More fractional digits than the token has is an **error**, not a truncation: the gateway 422s an amount a token cannot express, so dropping the extra digits would send a different amount than you wrote. Trailing zeros do not count: `"10.50000000"` is `10500000` at 6 decimals. A malformed amount errors too.
 
 `decimals` is bounded to `0..78` (78 is the digit count of the uint256 maximum, so no real token exceeds it): `ToBaseUnits` returns an error outside that range, and `FormatAmount` — display-only, with no error to return — gives back the raw base-unit value unchanged. A malicious or broken gateway answering a huge `decimals` therefore cannot make either function hang or allocate without bound.
 
@@ -1354,6 +1426,8 @@ for {
     }
 }
 ```
+
+`client.Events.All` does the inner walk: it yields every event from `After` until caught up.
 
 ## Webhooks (JWT)
 
@@ -1498,13 +1572,21 @@ client := rail0.NewClient(rail0.ClientOptions{
 })
 ```
 
-Network errors and timeouts are retried up to `MaxRetries` with exponential backoff.
-HTTP errors are **not** retried by default.
+Network errors and timeouts are retried up to `MaxRetries` with exponential backoff, on a
+`GET` **only**. A write is never sent again: the failure does not say whether the gateway
+carried it out, so check the resource before repeating it. HTTP errors are **not** retried
+by default.
 
 A `2xx` whose **body is lost** (the connection drops or times out after the headers, or an
-empty body where a result is expected) is a network error too, never an empty result. Only
-a `GET` is retried for it: on a write the `2xx` says the gateway already did it, so check
-the resource before sending it again.
+empty body where a result is expected) is a network error too, never an empty result, and
+follows the same rule.
+
+A write **does not follow redirects**: it fails with `ErrRedirectRefused`, naming the
+target, because `net/http` would have sent it on as a `GET` and read the answer as done.
+Set `BaseURL` to the final `https` address.
+
+`rail0.DebugLogger` prints no body. A `Logger` of your own receives them **raw**
+(signatures, session tokens, webhook secrets): mask them before writing them anywhere.
 
 ### Rate limits
 
@@ -1518,9 +1600,8 @@ client with work to pace can slow down instead of discovering the wall.
 set `RetryOn429` and let the client wait:
 
 - **`RetryOn429` works on its own.** It used to need `MaxRetries > 0` as well, which made
-  it a silent no-op for anyone who set only this flag (`maxAttempts` is `MaxRetries+1`, and
-  the zero value gives one attempt). On its own it now allows one retry; with `MaxRetries`
-  it uses that budget.
+  it a silent no-op for anyone who set only this flag. On its own it allows one retry, of a
+  429 and nothing else; with `MaxRetries` it uses that budget.
 - **`Retry-After` is clamped** by `RetryAfterCap` (60s default): a gateway older than
   rail0-gateway#201 sends its whole throttle period rather than the time left in the
   window, so a limit hit one second in would otherwise park the request for the full 60.
@@ -1558,7 +1639,15 @@ if err != nil {
 **`Code` is the only field to branch on.** `Title` and `Detail` come from the
 gateway's error catalogue, so the same condition always reads the same way whichever
 endpoint surfaced it; `Detail` is written to be shown to a user as-is. `Message` is
-`Detail` under its older name, kept so existing callers keep compiling.
+`Detail` under its older name, kept so existing callers keep compiling. An error answer
+without a code (a proxy's page, an empty body) has the code `unknown_error`
+(`rail0.CodeUnknownError`) and its `Status`. `Body` is the whole answer, for the codes that
+carry more fields.
+
+A `2xx` whose body is not what the call expects (not JSON, an array for an object, a
+payment without its `id`) is a `*rail0.UnexpectedResponseError`, never an empty result and
+never retried. On a write it does not mean that nothing happened: read the resource back
+first.
 
 `apiErr.Hint()` (or `rail0.DescribeError(code)`) is this SDK's own local advice, a
 *supplement* to `Detail` rather than a replacement — present only for codes worth
@@ -1598,7 +1687,8 @@ go build ./...
 >
 > The client method files (`auth.go`, `accounts.go`, `payments.go`, `disputes.go`, `wallets.go`,
 > `payment_methods.go`, `webhooks.go`, `payouts.go`, `analytics.go`, `health.go`, `chains.go`,
-> `tokens.go`), the signing helpers and pre-sign checks (`signing.go`, `transaction.go`,
+> `tokens.go`), the transport (`http.go`, `response.go`, `error.go`), the waits and walks
+> (`wait.go`, `iterate.go`), the signing helpers and pre-sign checks (`signing.go`, `transaction.go`,
 > `tx_verify.go`), and the stablecoin
 > registry (`stablecoins.go`) are hand-maintained and never overwritten by the
 > generator.

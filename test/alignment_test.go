@@ -65,7 +65,7 @@ func TestTokensListFilters(t *testing.T) {
 func TestPaymentsGet(t *testing.T) {
 	mt := &mockTransport{t: t}
 	mt.push(jsonResp(200, map[string]any{
-		"rail0_id": mockPaymentID, "status": "authorized", "capturable_amount": "100000000",
+		"id": "pay_123", "rail0_id": mockPaymentID, "status": "authorized", "capturable_amount": "100000000",
 	}))
 	client := newMockClient(t, mt)
 
@@ -99,7 +99,7 @@ func TestPaymentsUpdate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			mt := &mockTransport{t: t}
 			mt.push(jsonResp(200, map[string]any{
-				"rail0_id": mockPaymentID, "status": "captured", "description": "x",
+				"id": "pay_123", "rail0_id": mockPaymentID, "status": "captured", "description": "x",
 			}))
 			client := newMockClient(t, mt)
 

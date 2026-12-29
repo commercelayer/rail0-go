@@ -2,11 +2,13 @@ package rail0
 
 import (
 	"context"
+	"iter"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // PaymentsService implements the payment lifecycle operations.
@@ -61,11 +63,15 @@ type ListPaymentsParams struct {
 	Sort            string   // sort fields: comma-separated, prefix with - for desc
 	Page            int      // page number (1-based); 0 = use server default
 	PerPage         int      // items per page; 0 = use server default
-	// After switches to cursor paging: the Meta.NextCursor of the previous page ("" =
-	// offset paging, as before). It walks by -created_at with no total count, at a
-	// constant cost per page; Page, and any Sort other than "-created_at", are refused
-	// beside it (422 invalid_cursor). Start a cursor walk with an empty After and read
-	// Meta.NextCursor from that first page; it is empty on the last page.
+	// Cursor switches to cursor paging, which walks by -created_at with no total count,
+	// at a constant cost per page. Set it to ask for the first page: with After empty it
+	// sends an empty `after`, without which the gateway answers a numbered page that
+	// carries no Meta.NextCursor.
+	// Page, and any Sort other than "-created_at", are refused beside it (422
+	// invalid_cursor). All does the whole walk.
+	Cursor bool
+	// After is the Meta.NextCursor of the previous page, which is empty on the last one.
+	// A non-empty After is cursor paging whether or not Cursor is set.
 	After string
 }
 
@@ -144,9 +150,7 @@ func (s *PaymentsService) List(ctx context.Context, params ...ListPaymentsParams
 		if p.PerPage > 0 {
 			q.Set("per_page", strconv.Itoa(p.PerPage))
 		}
-		if p.After != "" {
-			q.Set("after", p.After)
-		}
+		setCursor(q, p.Cursor, p.After)
 		if len(q) > 0 {
 			path = path + "?" + q.Encode()
 		}
@@ -157,6 +161,41 @@ func (s *PaymentsService) List(ctx context.Context, params ...ListPaymentsParams
 		return nil, err
 	}
 	return &PaginatedResponse[Payment]{Data: data, Meta: pageMetaFromHeaders(hdr)}, nil
+}
+
+// All iterates over every payment the filters match, newest first, reading one page
+// (PerPage) at a time as the loop consumes them. It walks by cursor, so it takes no Page;
+// After starts it from a cursor. An error is yielded once and ends the walk: rows seen
+// before it are not the whole list.
+//
+//	for payment, err := range client.Payments.All(ctx, rail0.ListPaymentsParams{Status: "captured"}) {
+//	    if err != nil {
+//	        return err
+//	    }
+//	    // … payment …
+//	}
+func (s *PaymentsService) All(ctx context.Context, params ...ListPaymentsParams) iter.Seq2[Payment, error] {
+	var p ListPaymentsParams
+	if len(params) > 0 {
+		p = params[0]
+	}
+	if p.Page != 0 {
+		return failedSeq[Payment](errAllWithPage)
+	}
+	p.Cursor = true
+	return allByCursor(p.After, func(after string) (*PaginatedResponse[Payment], error) {
+		q := p
+		q.After = after
+		return s.List(ctx, q)
+	})
+}
+
+// setCursor asks for cursor paging. The gateway decides on the PRESENCE of `after`: a
+// blank one is how the first cursor page is requested.
+func setCursor(q url.Values, cursor bool, after string) {
+	if cursor || after != "" {
+		q.Set("after", after)
+	}
 }
 
 // pageMetaFromHeaders reads the pagination meta the gateway returns as response
@@ -247,6 +286,32 @@ func (s *PaymentsService) Get(ctx context.Context, paymentID Bytes32) (*Payment,
 		return nil, err
 	}
 	return &out, nil
+}
+
+// WaitUntilSettled reads the payment until none of its transactions is on its way to the
+// chain (InFlight false) and returns it: at once, then every WaitOptions.Interval (3s by
+// default), for at most WaitOptions.Timeout (300s). Cancel ctx to stop earlier.
+//
+// Settled is NOT succeeded: a transaction that failed settles the payment too. Read
+// Status, and LastErrorCode / LastErrorMessage, on the payment returned.
+//
+// A read that fails for a network error, a 429 or a 5xx is tried again until the timeout;
+// any other error is returned at once. At the timeout the error is a *WaitTimeoutError
+// carrying the last payment read: the operation may still complete.
+func (s *PaymentsService) WaitUntilSettled(ctx context.Context, paymentID Bytes32, opts ...WaitOptions) (*Payment, error) {
+	return pollUntil(ctx, opts,
+		func(ctx context.Context) (*Payment, error) {
+			var out polledPayment
+			if err := s.http.get(ctx, pathf("/payments/%s", paymentID), &out); err != nil {
+				return nil, err
+			}
+			out.Payment.InFlight = *out.InFlight // required by missingKey
+			return &out.Payment, nil
+		},
+		func(p *Payment) bool { return !p.InFlight },
+		func(last *Payment, timeout time.Duration, lastErr error) error {
+			return &WaitTimeoutError{ID: string(paymentID), Timeout: timeout, Payment: last, LastErr: lastErr}
+		})
 }
 
 // Update edits a payment's description (PATCH /payments/{id}) and returns the

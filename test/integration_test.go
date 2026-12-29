@@ -36,6 +36,7 @@ func newTestServer(t *testing.T) *rail0.Client {
 	}
 
 	createPaymentFixture := map[string]any{
+		"id":          "pay_123",
 		"rail0_id":    "0x1111111111111111111111111111111111111111111111111111111111111111",
 		"config_hash": "0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
 		"payment": map[string]any{
@@ -62,6 +63,7 @@ func newTestServer(t *testing.T) *rail0.Client {
 
 	// PUT /payments/{id}/sign returns the updated payment, now in `signed`.
 	sigFixture := map[string]any{
+		"id":       "pay_123",
 		"rail0_id": "0x1111111111111111111111111111111111111111111111111111111111111111",
 		"status":   "signed",
 		"mode":     "authorize",
@@ -69,11 +71,13 @@ func newTestServer(t *testing.T) *rail0.Client {
 	}
 
 	submitFixture := map[string]any{
+		"id":       "tx_123",
 		"rail0_id": "0x1111111111111111111111111111111111111111111111111111111111111111",
 		"status":   "submitting",
 	}
 
 	prepareFixture := map[string]any{
+		"id":                   "tx_123",
 		"unsigned_transaction": "0x02f8beef",
 		"to":                   "0x4444444444444444444444444444444444444444",
 		"data":                 "0x",
