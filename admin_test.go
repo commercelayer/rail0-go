@@ -222,7 +222,7 @@ func TestAdminWriteWithoutWriteModeIsRefusedWithItsOwnCode(t *testing.T) {
 func TestAdminEventCallbacksDisputesAndActions(t *testing.T) {
 	ctx := context.Background()
 
-	s := newAdminServer(t, 200, `[{"id":"cb1","topic":"payments.captured","status":"failed","response_code":500,
+	s := newAdminServer(t, 200, `[{"id":"cb1","topic":"payments.captured","status":"failed","response_code":"500",
 		"webhook":{"id":"wh1","name":"Shop","account_id":"acc1","circuit_state":"open","last_attempt_status":"failed"}}]`)
 	cbs, err := s.client().Admin.EventCallbacks(ctx, ListAdminEventCallbacksParams{
 		PaymentID: "0xabc", WebhookID: "wh1", Status: "failed", Topic: "payments.captured",
@@ -235,7 +235,7 @@ func TestAdminEventCallbacksDisputesAndActions(t *testing.T) {
 		"payment_id": "0xabc", "webhook_id": "wh1", "status": "failed", "topic": "payments.captured",
 		"response_code": "500", "since": "2026-11-01T00:00:00Z", "until": "2026-11-26T00:00:00Z",
 	})
-	if cb := cbs.Data[0]; cb.Webhook == nil || cb.Webhook.AccountID != "acc1" || cb.Webhook.CircuitState != "open" {
+	if cb := cbs.Data[0]; cb.ResponseCode == nil || *cb.ResponseCode != "500" || cb.Webhook == nil || cb.Webhook.AccountID != "acc1" || cb.Webhook.CircuitState != "open" {
 		t.Errorf("delivery = %+v", cb)
 	}
 

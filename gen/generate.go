@@ -197,7 +197,8 @@ var schemaTypeOverride = map[string]map[string]string{
 		"p90_seconds": "*int",
 	},
 	"EventCallback": {
-		"response_code": "*int",
+		// Nullable: null when no response came; a pointer keeps that apart from "".
+		"response_code": "*string",
 	},
 	"Payout": {
 		"amount":       "Uint256String",
