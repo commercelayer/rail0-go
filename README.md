@@ -1750,7 +1750,9 @@ by `bin/release-prepare`:
    and the notes instead of bumping twice. One approval then covers the change and its
    release. The `New release version` check ([`.github/workflows/release-version.yml`](.github/workflows/release-version.yml))
    stays red on the pull request until it carries a version greater than the latest
-   `vX.Y.Z` tag, so a release pull request cannot look ready without its version.
+   `vX.Y.Z` tag, so a release pull request cannot look ready without its version. A draft
+   is not checked: open the pull request as a draft, run `bin/release-prepare`, then mark
+   it ready, and the check runs once, on the version it then carries.
 2. Review the pull request (edit the notes in its body if needed), approve and merge it.
    The approval must come from a reviewer **who neither opened the pull request nor wrote
    any of its changes** (its commits, co-authored commits, and the pull requests merged
