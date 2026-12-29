@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ================================================================
@@ -393,9 +395,10 @@ type ListPayoutsParams struct {
 	Sort          string   // sort fields: comma-separated, prefix with - for desc
 	Page          int      // page number (1-based); 0 = use server default
 	PerPage       int      // items per page; 0 = use server default
-	// After switches to cursor paging, exactly as on ListPaymentsParams: the
-	// Meta.NextCursor of the previous page; "" = offset paging.
-	After string
+	// Cursor and After are cursor paging, exactly as on ListPaymentsParams: Cursor asks for
+	// the first page, After (the previous page's Meta.NextCursor) for the next ones.
+	Cursor bool
+	After  string
 }
 
 // List returns the account's payout history, newest first by default, paged like
@@ -411,9 +414,27 @@ func (s *PayoutsService) List(ctx context.Context, params ...ListPayoutsParams) 
 		setNonEmpty(q, "created_from", p.CreatedFrom)
 		setNonEmpty(q, "created_to", p.CreatedTo)
 		setPaging(q, p.Sort, p.Page, p.PerPage)
-		setNonEmpty(q, "after", p.After)
+		setCursor(q, p.Cursor, p.After)
 	}
 	return listPage[Payout](ctx, s.http, withQuery("/payouts", q))
+}
+
+// All iterates over every payout the filters match, newest first, as Payments.All does:
+// one page at a time, by cursor (no Page), an error yielded once at the end.
+func (s *PayoutsService) All(ctx context.Context, params ...ListPayoutsParams) iter.Seq2[Payout, error] {
+	var p ListPayoutsParams
+	if len(params) > 0 {
+		p = params[0]
+	}
+	if p.Page != 0 {
+		return failedSeq[Payout](errAllWithPage)
+	}
+	p.Cursor = true
+	return allByCursor(p.After, func(after string) (*PaginatedResponse[Payout], error) {
+		q := p
+		q.After = after
+		return s.List(ctx, q)
+	})
 }
 
 // PreparePayoutRequest is the body of Payouts.Prepare.
@@ -445,7 +466,10 @@ type PreparePayoutRequest struct {
 //
 // One pending payout per destination: a re-prepare replaces it while unsigned (HTTP 200
 // instead of 201); once a signature is stored it is refused with 409
-// payout_already_signed — Resend that one instead. Other refusals (422):
+// payout_already_signed — Resend that one instead. While a transfer from the same wallet
+// in the same token is on its way (submitted, not yet confirmed or failed) every prepare,
+// proof included, is refused with 409 payout_in_progress: the error Body names that payout
+// in `payout_id`; follow it with WaitUntilSettled. Other refusals (422):
 // payout_destination_unverified (an unverified destination takes the proof amount at
 // most), payout_destination_disabled, payout_below_minimum, insufficient_balance (for
 // PayoutAmountAll: nothing left after the reserves kept back), payout_limit_reached.
@@ -464,6 +488,19 @@ func (s *PayoutsService) Get(ctx context.Context, id string) (*Payout, error) {
 		return nil, err
 	}
 	return &out, nil
+}
+
+// WaitUntilSettled reads the payout until it is "confirmed" or "failed" and returns it,
+// with the same options, tolerated failures and *WaitTimeoutError as
+// Payments.WaitUntilSettled. A failed payout is returned without an error: check Status,
+// and ErrorCode / ErrorDetail.
+func (s *PayoutsService) WaitUntilSettled(ctx context.Context, id string, opts ...WaitOptions) (*Payout, error) {
+	return pollUntil(ctx, opts,
+		func(ctx context.Context) (*Payout, error) { return s.Get(ctx, id) },
+		func(p *Payout) bool { return p.Status == PayoutStatusConfirmed || p.Status == PayoutStatusFailed },
+		func(last *Payout, timeout time.Duration, lastErr error) error {
+			return &WaitTimeoutError{ID: id, Timeout: timeout, Payout: last, LastErr: lastErr}
+		})
 }
 
 // Events lists a payout's audit trail (GET /payouts/{id}/events), newest first, paged.
@@ -534,8 +571,9 @@ func (s *PayoutsService) Cancel(ctx context.Context, id string) (*Payout, error)
 //
 // PayoutID is what to look at before sending anything again: Payouts.Get says whether
 // the payout is submitted, signed and waiting (Resend it) or still unsigned (the submit
-// never landed). Preparing another one instead pays twice when the first did go out —
-// the gateway refuses that only while the signed payout is still pending.
+// never landed). The gateway refuses another prepare while the first payout is signed or
+// on its way (409 payout_already_signed, payout_in_progress), but no longer once it is
+// confirmed: preparing another one then pays twice.
 //
 // It wraps the cause, so errors.As still finds an *APIError.
 type PayoutSubmitError struct {

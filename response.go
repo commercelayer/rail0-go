@@ -113,6 +113,11 @@ func missingKey(out any) string {
 			return ""
 		}
 		id = v.ID
+	case *polledPayment:
+		if v.ID != "" && v.InFlight == nil {
+			return "in_flight"
+		}
+		id = v.ID
 	case *Payment:
 		id = v.ID
 	case *Payout:

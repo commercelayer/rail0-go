@@ -2,6 +2,7 @@ package rail0
 
 import (
 	"context"
+	"iter"
 	"net/url"
 	"strconv"
 	"strings"
@@ -33,6 +34,22 @@ type ListEventsParams struct {
 	Topics []string
 	// PerPage is the page size; 0 = the server default.
 	PerPage int
+}
+
+// All iterates over the account's events, oldest first, from After (or Since, or the
+// oldest event kept) until it has caught up, reading one page at a time. Keep the ID of
+// the last event handled and pass it as After the next time. An error is yielded once and
+// ends the walk.
+func (s *EventsService) All(ctx context.Context, params ...ListEventsParams) iter.Seq2[Event, error] {
+	var p ListEventsParams
+	if len(params) > 0 {
+		p = params[0]
+	}
+	return allByCursor(p.After, func(after string) (*PaginatedResponse[Event], error) {
+		q := p
+		q.After = after
+		return s.List(ctx, q)
+	})
 }
 
 // List returns one page of the account's events, oldest first.
