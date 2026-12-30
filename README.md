@@ -14,6 +14,22 @@ Go ≥ 1.26
 go get github.com/commercelayer/rail0-go
 ```
 
+## Gateways and API reference
+
+| Gateway | Base URL | Network |
+| --- | --- | --- |
+| Test | `https://api.stg.rail0.xyz` | Arc Testnet (`5042002`), test funds only. Its data may be reset |
+| Production | `https://api.rail0.xyz` | Arc (`5042`). **Not open yet**: the address does not answer |
+
+The examples below use the production address. To run them today, use the test one, for the
+base URL and for the sign-in `domain` (`api.stg.rail0.xyz`), with chain id `5042002`; USDC has
+the same address on both networks. Test USDC, which also pays the network fees on Arc, comes
+from [Circle's faucet](https://faucet.circle.com).
+
+Every gateway publishes its full API reference, an OpenAPI 3 schema with all the routes, fields
+and error codes, at `/openapi.json`
+([test gateway](https://api.stg.rail0.xyz/openapi.json)): open it in any OpenAPI viewer.
+
 ## Quick start
 
 `/payments`, `/accounts`, and `/analytics` are SIWE-gated, so log in first. `Auth.Login`
@@ -538,6 +554,26 @@ signedBytes, _ = rail0.SignTransactionFor(tx.UnsignedTransaction, key,
     rail0.TxExpectation{Payment: payment, Operation: "capture", Amount: "50.00"})
 client.Payments.Capture(ctx, rail0ID, rail0.SubmitTransactionRequest{SignedTransaction: signedBytes})
 
+// Charge: authorize and capture in one step, for a payment created with Mode "charge".
+tx, _ = client.Payments.ChargePrepare(ctx, rail0ID)
+signedBytes, _ = rail0.SignTransactionFor(tx.UnsignedTransaction, key,
+    rail0.TxExpectation{Payment: payment, Operation: "charge"})
+client.Payments.Charge(ctx, rail0ID, rail0.SubmitTransactionRequest{SignedTransaction: signedBytes})
+
+// Void: cancel an authorization, only while nothing has been captured.
+tx, _ = client.Payments.VoidPrepare(ctx, rail0ID)
+signedBytes, _ = rail0.SignTransactionFor(tx.UnsignedTransaction, key,
+    rail0.TxExpectation{Payment: payment, Operation: "void"})
+client.Payments.Void(ctx, rail0ID, rail0.SubmitTransactionRequest{SignedTransaction: signedBytes})
+
+// Release: return the uncaptured escrow to the payer once the authorization has expired.
+// The payer or the payee may do it; the third argument is the one that signs ("" = the
+// signed-in caller).
+tx, _ = client.Payments.ReleasePrepare(ctx, rail0ID, "")
+signedBytes, _ = rail0.SignTransactionFor(tx.UnsignedTransaction, key,
+    rail0.TxExpectation{Payment: payment, Operation: "release"})
+client.Payments.Release(ctx, rail0ID, rail0.SubmitTransactionRequest{SignedTransaction: signedBytes})
+
 // Refund is two-phase. Phase 1 (omit signature) returns a Transaction whose
 // SigningPayload the payee verifies and signs; phase 2 supplies the signature.
 ph1, _ := client.Payments.RefundPrepare(ctx, rail0ID, rail0.PrepareRequest{Amount: "10.00"})
@@ -620,6 +656,10 @@ for _, d := range all.Data {
     _ = d.Payment.Rail0Id // embedded payment
 }
 ```
+
+`DisputePrepareWithKey` and `CloseDisputePrepareWithKey` take an idempotency key, as
+`PrepareWithKey` does for the other operations. The whole flow is in
+[`examples/05-dispute`](examples/05-dispute/main.go).
 
 #### Dispute reasons
 
@@ -1273,8 +1313,47 @@ Signing helpers: `HexToPrivateKey`, **`SignTransactionFor`**, **`SignSigningPayl
 **`SignPayoutTransfer`** (see [Payouts](#payouts-jwt)),
 `PayloadExpectationFor`, `PackSignature`, `SignTransferWithAuthorization`,
 `SignReceiveWithAuthorizationRaw`; `VerifyUnsignedTransaction`, `VerifySigningPayload`,
-`VerifyPayoutTransfer` and `SignerAddress` run the pre-sign checks on their own, for a signer that is not a
-local key (a KMS, a hardware wallet, `eth_signTypedData_v4` in a browser wallet).
+`VerifyPayoutTransfer` and `SignerAddress` run the pre-sign checks on their own, for a wallet
+that signs by itself (`eth_signTypedData_v4` in a browser wallet).
+
+#### Keys held elsewhere (KMS, HSM, remote signer)
+
+The private key never has to be in your process. Implement `rail0.Signer` and use the functions
+ending in `With`: `Auth.LoginWith`, `ClaimWith`, `RevokeAllWith`, `ProveAddressWith`,
+`SignSigningPayloadWith`, `SignTransactionWith`, `SignPayoutTransferWith`,
+`Payouts.SignAndSubmitWith`, `Payouts.PrepareAndSubmitWith`. The checks are the same and run
+first: what fails is never sent to the signer.
+
+```go
+type kmsSigner struct {
+    client  *kms.Client // AWS SDK, as an example
+    keyID   string      // an ECC_SECG_P256K1 key
+    address string      // its 0x address
+}
+
+func (k kmsSigner) Address() string { return k.address }
+
+// The digest is already hashed: sign it as it is. DER, r||s and r||s||v are all accepted, so
+// the answer goes back unchanged.
+func (k kmsSigner) SignDigest(ctx context.Context, digest []byte) ([]byte, error) {
+    out, err := k.client.Sign(ctx, &kms.SignInput{
+        KeyId: &k.keyID, Message: digest,
+        MessageType: types.MessageTypeDigest, SigningAlgorithm: types.SigningAlgorithmSpecEcdsaSha256,
+    })
+    if err != nil {
+        return nil, err
+    }
+    return out.Signature, nil
+}
+
+client.Auth.LoginWith(ctx, signer, "api.rail0.xyz")
+raw, err := rail0.SignTransactionWith(ctx, tx.UnsignedTransaction, signer,
+    rail0.TxExpectation{Payment: payment, Operation: "capture", Amount: "50.00"})
+```
+
+Every signature is checked against `Address()` before it is used, so a wrong key, or a service
+that hashed the digest again, fails here and not at the gateway. `rail0.NewKeySigner(key)` is a
+`Signer` over a local key, for development.
 
 **What `SignSigningPayloadFor` verifies, and why.** An EIP-3009 authorization is the
 *more* dangerous of the two artifacts: the token honours it directly, with no RAIL0
@@ -1472,6 +1551,14 @@ cbs, _ := client.Webhooks.EventCallbacks(ctx, wh.ID, rail0.ListEventCallbacksPar
 // Replay a recorded attempt's exact payload (202, delivered asynchronously)
 res, _ := client.Webhooks.Redeliver(ctx, wh.ID, cbs.Data[0].ID) // res.Status == "queued"
 
+// Send a test event now: signed like a real one, topic "webhooks.test", no payment. One
+// attempt, not in the delivery log; it works on a disabled webhook too. A refusal by your
+// endpoint is a result, not an error.
+test, _ := client.Webhooks.Test(ctx, wh.ID)
+if !test.Delivered {
+    log.Println(test.ResponseCode, test.ErrorReason)
+}
+
 client.Webhooks.Delete(ctx, wh.ID)
 ```
 
@@ -1509,21 +1596,24 @@ seconds) — the same fields as `rail0.Payment.CapturableAmount` and
 
 Every delivery carries `X-Rail0-Topic`, `X-Rail0-Timestamp` and
 `X-Rail0-Signature` — a hex HMAC-SHA256 over `"{timestamp}.{body}"` keyed with the
-webhook's shared secret. `VerifyWebhookSignature` does the compare in constant
+webhook's shared secret. `VerifyWebhookRequest` does the compare in constant
 time and enforces the ±5 min freshness window (`rail0.WebhookToleranceSecs`), so
 there is no need to hand-roll it:
 
 ```go
 func handler(w http.ResponseWriter, r *http.Request) {
     body, _ := io.ReadAll(r.Body) // the RAW body: verify before any JSON re-parse
-    if !rail0.VerifyWebhookSignature(secret, string(body),
-        r.Header.Get(rail0.HeaderWebhookTimestamp), r.Header.Get(rail0.HeaderWebhookSignature)) {
+    if !rail0.VerifyWebhookRequest(secret, body, r.Header) {
         http.Error(w, "invalid signature", http.StatusUnauthorized)
         return
     }
     // …handle r.Header.Get(rail0.HeaderWebhookTopic)
 }
 ```
+
+`VerifyWebhookSignature(secret, body, timestamp, signature)` checks one signature, for a
+handler without an `http.Header`. A whole endpoint is in
+[`examples/06-webhooks`](examples/06-webhooks/main.go).
 
 The timestamp is inside the signed preimage, which is what bounds a replay: it
 cannot be moved forward to refresh a captured delivery. This requires a gateway
@@ -1536,21 +1626,8 @@ replaced key for a grace window (`WEBHOOK_SECRET_GRACE`, one hour by default): i
 it every delivery carries `X-Rail0-Signature` under the new key **and**
 `X-Rail0-Signature-Previous` (`rail0.HeaderWebhookSignaturePrevious`) under the old
 one, so an endpoint verifies with whichever key it has deployed and nothing in flight at
-rotation becomes unverifiable. Deploy the new secret at your pace within the window; an
-endpoint that still holds the old one verifies the previous header instead:
-
-```go
-sig := r.Header.Get(rail0.HeaderWebhookSignature)
-if !rail0.VerifyWebhookSignature(secret, string(body), ts, sig) {
-    // Still on the pre-rotation secret? The old key signs the previous header
-    // for the grace window only — it is never honoured past it.
-    sig = r.Header.Get(rail0.HeaderWebhookSignaturePrevious)
-    if sig == "" || !rail0.VerifyWebhookSignature(secret, string(body), ts, sig) {
-        http.Error(w, "invalid signature", http.StatusUnauthorized)
-        return
-    }
-}
-```
+rotation becomes unverifiable. `VerifyWebhookRequest` accepts either, so deploy the new
+secret at your pace within the window.
 
 A second rotation inside the window drops the oldest key.
 

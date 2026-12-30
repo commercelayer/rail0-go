@@ -235,12 +235,16 @@ func doSign(privateKey []byte, digest []byte) (Eip3009Signature, error) {
 	privKey := secp.PrivKeyFromBytes(privateKey)
 	// isCompressedKey=false → first byte is 27 or 28 (Ethereum v convention).
 	// SignCompact normalizes S to the lower half of the curve order (low-S).
-	compact := ecdsa.SignCompact(privKey, digest, false)
-	// compact layout: [v(1), r(32), s(32)]
-	v := int(compact[0])
-	r := "0x" + hex.EncodeToString(compact[1:33])
-	s := "0x" + hex.EncodeToString(compact[33:65])
-	return Eip3009Signature{V: v, R: r, S: s}, nil
+	return eip3009Signature(ecdsa.SignCompact(privKey, digest, false)), nil
+}
+
+// eip3009Signature reads the compact layout: v(1) || r(32) || s(32).
+func eip3009Signature(compact []byte) Eip3009Signature {
+	return Eip3009Signature{
+		V: int(compact[0]),
+		R: "0x" + hex.EncodeToString(compact[1:33]),
+		S: "0x" + hex.EncodeToString(compact[33:65]),
+	}
 }
 
 // authorizedValue resolves the value to sign for an authorize/charge digest.
@@ -311,8 +315,17 @@ func SignSigningPayload(privateKey []byte, sp *SigningPayload) (Eip3009Signature
 // SignSigningPayload and the checked SignSigningPayloadFor, so neither calls the other
 // and the two produce byte-identical signatures for the same payload.
 func signSigningPayload(privateKey []byte, sp *SigningPayload) (Eip3009Signature, error) {
+	digest, err := payloadDigest(sp)
+	if err != nil {
+		return Eip3009Signature{}, err
+	}
+	return doSign(privateKey, digest)
+}
+
+// payloadDigest is the EIP-712 digest of a gateway payload, under its own primaryType.
+func payloadDigest(sp *SigningPayload) ([]byte, error) {
 	if sp == nil {
-		return Eip3009Signature{}, errors.New("rail0: signing payload is nil (Create answers 502 signing_payload_unavailable when it cannot build one)")
+		return nil, errors.New("rail0: signing payload is nil (Create answers 502 signing_payload_unavailable when it cannot build one)")
 	}
 
 	var typehash []byte
@@ -324,27 +337,27 @@ func signSigningPayload(privateKey []byte, sp *SigningPayload) (Eip3009Signature
 	default:
 		// Never guess. Falling back to one of the two known typehashes is how a
 		// client older than its gateway signs the wrong digest and reports success.
-		return Eip3009Signature{}, fmt.Errorf(
+		return nil, fmt.Errorf(
 			"rail0: unsupported signing payload primaryType %q (want %s or %s): this SDK is older than the gateway it is talking to",
 			sp.PrimaryType, PrimaryTypeTransfer, PrimaryTypeReceive)
 	}
 
 	value, err := payloadInt("value", sp.Message.Value)
 	if err != nil {
-		return Eip3009Signature{}, err
+		return nil, err
 	}
 	validAfter, err := payloadInt("validAfter", sp.Message.ValidAfter)
 	if err != nil {
-		return Eip3009Signature{}, err
+		return nil, err
 	}
 	validBefore, err := payloadInt("validBefore", sp.Message.ValidBefore)
 	if err != nil {
-		return Eip3009Signature{}, err
+		return nil, err
 	}
 
 	// ChainId is an int on the wire; a negative one would wrap to a huge uint64.
 	if sp.Domain.ChainId <= 0 {
-		return Eip3009Signature{}, fmt.Errorf("rail0: invalid chainId %d in signing payload: want a positive chain id", sp.Domain.ChainId)
+		return nil, fmt.Errorf("rail0: invalid chainId %d in signing payload: want a positive chain id", sp.Domain.ChainId)
 	}
 
 	domain := TokenDomain{
@@ -354,9 +367,8 @@ func signSigningPayload(privateKey []byte, sp *SigningPayload) (Eip3009Signature
 		VerifyingContract: sp.Domain.VerifyingContract,
 	}
 
-	digest := buildDigestWithTypehash(typehash, domain, sp.Message.From, sp.Message.To,
-		value, validAfter, validBefore, sp.Message.Nonce)
-	return doSign(privateKey, digest)
+	return buildDigestWithTypehash(typehash, domain, sp.Message.From, sp.Message.To,
+		value, validAfter, validBefore, sp.Message.Nonce), nil
 }
 
 // PackSignature renders {V, R, S} as the 0x + r || s || v hex that
