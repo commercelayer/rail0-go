@@ -12,6 +12,12 @@
 #
 # It informs; it blocks a merge only where the branch rules require it.
 #
+# A draft is not checked. Where bin/release-prepare runs on a pull request that is already
+# open (the SDKs and the CLI), that pull request cannot carry its version when it is
+# opened, and the check used to fail once on every release. Open it as a draft, run
+# bin/release-prepare, mark it ready: the check runs then (ready_for_review), on the
+# version. A pull request opened ready is checked at once, as before.
+#
 # The version is read from the first of these the repository has: VERSION,
 # package.json ("version"), version.go (const Version), lib/rail0/version.rb (VERSION).
 #
@@ -34,6 +40,7 @@ concurrency:
 jobs:
   version:
     name: New release version
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

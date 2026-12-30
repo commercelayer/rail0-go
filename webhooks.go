@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -128,6 +129,26 @@ func VerifyWebhookSignature(secret, body, timestamp, signature string) bool {
 	return hmac.Equal(mac.Sum(nil), got)
 }
 
+// VerifyWebhookRequest is VerifyWebhookSignature over a request's headers, during a secret
+// rotation too: a delivery passes when secret made X-Rail0-Signature or, inside the grace
+// window after RotateSecret, X-Rail0-Signature-Previous. The handler needs no change to
+// rotate, and the new secret can be deployed at any time in the window.
+//
+//	body, _ := io.ReadAll(r.Body) // the RAW body, before any JSON parsing
+//	if !rail0.VerifyWebhookRequest(secret, body, r.Header) {
+//	    http.Error(w, "invalid signature", http.StatusUnauthorized)
+//	    return
+//	}
+func VerifyWebhookRequest(secret string, body []byte, header http.Header) bool {
+	timestamp := header.Get(HeaderWebhookTimestamp)
+	for _, name := range []string{HeaderWebhookSignature, HeaderWebhookSignaturePrevious} {
+		if VerifyWebhookSignature(secret, string(body), timestamp, header.Get(name)) {
+			return true
+		}
+	}
+	return false
+}
+
 // ListWebhooksParams holds optional query parameters for WebhooksService.List.
 type ListWebhooksParams struct {
 	Topic        string // filter to subscriptions that include this topic
@@ -247,10 +268,8 @@ func (s *WebhooksService) Disable(ctx context.Context, id string) (*Webhook, err
 // WEBHOOK_SECRET_GRACE, one hour by default): inside it every delivery carries
 // X-Rail0-Signature under the new key AND X-Rail0-Signature-Previous under the
 // old one, so an endpoint verifies with whichever key it has deployed and no
-// delivery in flight at rotation becomes unverifiable — run
-// VerifyWebhookSignature against HeaderWebhookSignature first and, while the old
-// secret is still the one deployed, against HeaderWebhookSignaturePrevious. The
-// old key signs only, is never honoured past the window, and a second rotation
+// delivery in flight at rotation becomes unverifiable: VerifyWebhookRequest
+// accepts either. The old key signs only, is never honoured past the window, and a second rotation
 // inside it drops the oldest key.
 func (s *WebhooksService) RotateSecret(ctx context.Context, id string) (*Webhook, error) {
 	return s.putAction(ctx, id, "rotate_secret")

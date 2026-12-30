@@ -6,7 +6,7 @@ import (
 	"fmt"
 
 	secp "github.com/decred/dcrd/dcrec/secp256k1/v4"
-	"github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
+	"github.com/ethereum/go-ethereum/common"
 	siwe "github.com/spruceid/siwe-go"
 )
 
@@ -161,15 +161,20 @@ func (s *AuthService) Claim(ctx context.Context, req ClaimRequest) (*AuthRespons
 // that of the wallet the request names (422 signer_mismatch otherwise). domain and
 // chainID carry the same meaning and defaults as Login.
 func (s *AuthService) ClaimWithKey(ctx context.Context, privateKey []byte, domain, linkToken, termsVersion string, chainID ...int) (*AuthResponse, error) {
-	nonceResp, err := s.GetNonce(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("rail0: get nonce: %w", err)
-	}
-	message, sig, err := signSIWE(privateKey, domain, nonceResp.Nonce, siweClaimStatement, loginChainID(chainID...))
+	signer, err := authKeySigner(privateKey)
 	if err != nil {
 		return nil, err
 	}
-	return s.Claim(ctx, ClaimRequest{Token: linkToken, Message: message, Signature: sig, TermsVersion: termsVersion})
+	return s.ClaimWith(ctx, signer, domain, linkToken, termsVersion, chainID...)
+}
+
+// ClaimWith is ClaimWithKey for a key held elsewhere (see Signer).
+func (s *AuthService) ClaimWith(ctx context.Context, signer Signer, domain, linkToken, termsVersion string, chainID ...int) (*AuthResponse, error) {
+	proof, err := s.prove(ctx, signer, domain, siweClaimStatement, chainID...)
+	if err != nil {
+		return nil, err
+	}
+	return s.Claim(ctx, ClaimRequest{Token: linkToken, Message: proof.Message, Signature: proof.Signature, TermsVersion: termsVersion})
 }
 
 // Logout ends the current session by revoking the presented token server-side
@@ -240,16 +245,21 @@ func (s *AuthService) Revoke(ctx context.Context, token string) error {
 // — the client must not keep sending a credential it just had invalidated — and the
 // caller signs in again afterwards.
 func (s *AuthService) RevokeAll(ctx context.Context, privateKey []byte, domain string, chainID ...int) (*RevokeAllResponse, error) {
-	nonceResp, err := s.GetNonce(ctx)
+	signer, err := authKeySigner(privateKey)
 	if err != nil {
-		return nil, fmt.Errorf("rail0: get nonce: %w", err)
+		return nil, err
 	}
-	message, sig, err := signSIWE(privateKey, domain, nonceResp.Nonce, siweRevokeAllStatement, loginChainID(chainID...))
+	return s.RevokeAllWith(ctx, signer, domain, chainID...)
+}
+
+// RevokeAllWith is RevokeAll for a key held elsewhere (see Signer).
+func (s *AuthService) RevokeAllWith(ctx context.Context, signer Signer, domain string, chainID ...int) (*RevokeAllResponse, error) {
+	proof, err := s.prove(ctx, signer, domain, siweRevokeAllStatement, chainID...)
 	if err != nil {
 		return nil, err
 	}
 	var out RevokeAllResponse
-	if err := s.http.post(ctx, "/auth/revoke_all", AuthRequest{Message: message, Signature: sig}, &out); err != nil {
+	if err := s.http.post(ctx, "/auth/revoke_all", AuthRequest(*proof), &out); err != nil {
 		return nil, err
 	}
 	s.http.SetToken("")
@@ -268,17 +278,20 @@ func (s *AuthService) RevokeAll(ctx context.Context, privateKey []byte, domain s
 // The gateway accepts 1 or the id of any chain it has active (GET /blockchains);
 // anything else is refused with 422 siwe_chain_mismatch.
 func (s *AuthService) Login(ctx context.Context, privateKey []byte, domain string, chainID ...int) (*AuthResponse, error) {
-	nonceResp, err := s.GetNonce(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("rail0: get nonce: %w", err)
-	}
-
-	message, sig, err := signSIWE(privateKey, domain, nonceResp.Nonce, siweLoginStatement, loginChainID(chainID...))
+	signer, err := authKeySigner(privateKey)
 	if err != nil {
 		return nil, err
 	}
+	return s.LoginWith(ctx, signer, domain, chainID...)
+}
 
-	return s.Verify(ctx, AuthRequest{Message: message, Signature: sig})
+// LoginWith is Login for a key held elsewhere (see Signer).
+func (s *AuthService) LoginWith(ctx context.Context, signer Signer, domain string, chainID ...int) (*AuthResponse, error) {
+	proof, err := s.prove(ctx, signer, domain, siweLoginStatement, chainID...)
+	if err != nil {
+		return nil, err
+	}
+	return s.Verify(ctx, AuthRequest(*proof))
 }
 
 // WalletProof is a SIWE proof-of-ownership of an address: the signed EIP-4361
@@ -308,17 +321,56 @@ type WalletProof struct {
 // carry the same meaning and defaults as Login (the gateway host and, default 1,
 // or the id of a chain the gateway has active) and must satisfy the gateway's SIWE policy.
 func (s *AuthService) ProveAddress(ctx context.Context, privateKey []byte, domain string, chainID ...int) (*WalletProof, error) {
-	nonceResp, err := s.GetNonce(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("rail0: get nonce: %w", err)
-	}
-
-	message, sig, err := signSIWE(privateKey, domain, nonceResp.Nonce, siweWalletLinkStatement, loginChainID(chainID...))
+	signer, err := authKeySigner(privateKey)
 	if err != nil {
 		return nil, err
 	}
+	return s.ProveAddressWith(ctx, signer, domain, chainID...)
+}
 
-	return &WalletProof{Message: message, Signature: sig}, nil
+// ProveAddressWith is ProveAddress for a key held elsewhere (see Signer): the key OF the
+// address being added.
+func (s *AuthService) ProveAddressWith(ctx context.Context, signer Signer, domain string, chainID ...int) (*WalletProof, error) {
+	return s.prove(ctx, signer, domain, siweWalletLinkStatement, chainID...)
+}
+
+// authKeySigner is the Signer of a raw key, refused before any request is made.
+func authKeySigner(privateKey []byte) (Signer, error) {
+	signer, err := NewKeySigner(privateKey)
+	if err != nil {
+		return nil, fmt.Errorf("rail0: derive address: %w", err)
+	}
+	return signer, nil
+}
+
+// prove is the shared core of the SIWE handshakes: fetch a single-use nonce, build the
+// EIP-4361 message for the signer's address (uri "https://"+domain) with the given purpose
+// statement, sign it with EIP-191 personal_sign. The statement is the only difference
+// between the four callers.
+func (s *AuthService) prove(ctx context.Context, signer Signer, domain, statement string, chainID ...int) (*WalletProof, error) {
+	lower, err := addressOf(signer)
+	if err != nil {
+		return nil, err
+	}
+	address := common.HexToAddress(lower).Hex() // EIP-4361 wants the checksummed form
+	nonce, err := s.GetNonce(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("rail0: get nonce: %w", err)
+	}
+	msg, err := siwe.InitMessage(domain, address, "https://"+domain, nonce.Nonce, map[string]any{
+		"chainId":   loginChainID(chainID...),
+		"statement": statement,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("rail0: build SIWE message: %w", err)
+	}
+	message := msg.String()
+	compact, err := signWith(ctx, signer, personalDigest(message))
+	if err != nil {
+		return nil, err
+	}
+	// r || s || v, as Ethereum expects it.
+	return &WalletProof{Message: message, Signature: "0x" + hex.EncodeToString(append(compact[1:65:65], compact[0]))}, nil
 }
 
 // loginChainID resolves the optional variadic chain id to a concrete value,
@@ -345,35 +397,6 @@ const (
 	siweRevokeAllStatement  = "Sign out of RAIL0 everywhere"
 	siweClaimStatement      = "Claim this RAIL0 merchant account with this wallet"
 )
-
-// signSIWE builds an EIP-4361 message for the address controlled by privateKey
-// (domain, uri "https://"+domain, the given single-use nonce, the given chainId
-// and the given purpose statement) and signs it with EIP-191 personal_sign. It
-// is the shared core of the SIWE handshake: Login uses it to prove the session
-// address, ProveAddress to prove a wallet being added. Everything but the
-// statement is identical between the two. Returns the message text and its
-// 0x-prefixed signature.
-func signSIWE(privateKey []byte, domain, nonce, statement string, chainID int) (message, signature string, err error) {
-	address, err := privateKeyToEthAddress(privateKey)
-	if err != nil {
-		return "", "", fmt.Errorf("rail0: derive address: %w", err)
-	}
-
-	msg, err := siwe.InitMessage(domain, address, "https://"+domain, nonce, map[string]interface{}{
-		"chainId":   chainID,
-		"statement": statement,
-	})
-	if err != nil {
-		return "", "", fmt.Errorf("rail0: build SIWE message: %w", err)
-	}
-	message = msg.String()
-
-	signature, err = personalSign(privateKey, message)
-	if err != nil {
-		return "", "", fmt.Errorf("rail0: sign: %w", err)
-	}
-	return message, signature, nil
-}
 
 // privateKeyToEthAddress derives the EIP-55 checksummed Ethereum address.
 func privateKeyToEthAddress(privateKey []byte) (string, error) {
@@ -402,19 +425,7 @@ func checksumAddress(b []byte) string {
 	return "0x" + string(out)
 }
 
-// personalSign signs a message with the Ethereum EIP-191 personal_sign prefix
-// and returns a 0x-prefixed hex signature (65 bytes: R || S || V, V in {27,28}).
-func personalSign(privateKey []byte, message string) (string, error) {
-	prefixed := fmt.Sprintf("\x19Ethereum Signed Message:\n%d%s", len(message), message)
-	digest := keccak256([]byte(prefixed))
-
-	privKey := secp.PrivKeyFromBytes(privateKey)
-	// SignCompact: [v(1)] [r(32)] [s(32)], isCompressedKey=false → v ∈ {27,28}
-	compact := ecdsa.SignCompact(privKey, digest, false)
-	// Reorder to r || s || v as expected by Ethereum/SIWE
-	sig := make([]byte, 65)
-	copy(sig[0:32], compact[1:33]) // r
-	copy(sig[32:64], compact[33:]) // s
-	sig[64] = compact[0]           // v
-	return "0x" + hex.EncodeToString(sig), nil
+// personalDigest is what EIP-191 personal_sign signs for a message.
+func personalDigest(message string) []byte {
+	return keccak256(fmt.Appendf(nil, "\x19Ethereum Signed Message:\n%d%s", len(message), message))
 }

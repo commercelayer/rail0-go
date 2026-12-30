@@ -42,44 +42,66 @@ type unsignedTx struct {
 // type-2 transaction, computes its signing hash (keccak256 over the RLP
 // payload) and signs locally. privateKey is 32 raw bytes (see HexToPrivateKey).
 func SignTransaction(unsignedJSON string, privateKey []byte) (string, error) {
-	var u unsignedTx
-	if err := json.Unmarshal([]byte(unsignedJSON), &u); err != nil {
-		return "", fmt.Errorf("rail0: parse unsigned transaction: %w", err)
-	}
-
-	chainID, err := bigIntField("chain_id", u.ChainID)
+	tx, signer, err := buildTransaction(unsignedJSON)
 	if err != nil {
 		return "", err
 	}
-	value, err := bigIntField("value", u.Value)
-	if err != nil {
-		return "", err
-	}
-	tip, err := bigIntField("max_priority_fee_per_gas", u.MaxPriorityFeePerGas)
-	if err != nil {
-		return "", err
-	}
-	feeCap, err := bigIntField("max_fee_per_gas", u.MaxFeePerGas)
-	if err != nil {
-		return "", err
-	}
-	nonce, err := strconv.ParseUint(u.Nonce.String(), 10, 64)
-	if err != nil {
-		return "", fmt.Errorf("rail0: invalid nonce %q: %w", u.Nonce, err)
-	}
-	gas, err := strconv.ParseUint(u.GasLimit.String(), 10, 64)
-	if err != nil {
-		return "", fmt.Errorf("rail0: invalid gas_limit %q: %w", u.GasLimit, err)
-	}
-	if !common.IsHexAddress(u.To) {
-		return "", fmt.Errorf("rail0: invalid to address %q", u.To)
-	}
-	to := common.HexToAddress(u.To)
-
 	privKey, err := crypto.ToECDSA(privateKey)
 	if err != nil {
 		return "", fmt.Errorf("rail0: invalid private key: %w", err)
 	}
+	signed, err := types.SignTx(tx, signer, privKey)
+	if err != nil {
+		return "", fmt.Errorf("rail0: sign transaction: %w", err)
+	}
+	return encodeTransaction(signed)
+}
+
+// encodeTransaction is the raw form the submit endpoints take.
+func encodeTransaction(signed *types.Transaction) (string, error) {
+	raw, err := signed.MarshalBinary()
+	if err != nil {
+		return "", fmt.Errorf("rail0: encode signed transaction: %w", err)
+	}
+	return "0x" + hex.EncodeToString(raw), nil
+}
+
+// buildTransaction assembles the type-2 transaction the gateway's JSON describes, and the
+// go-ethereum signer that hashes it for its chain.
+func buildTransaction(unsignedJSON string) (*types.Transaction, types.Signer, error) {
+	var u unsignedTx
+	if err := json.Unmarshal([]byte(unsignedJSON), &u); err != nil {
+		return nil, nil, fmt.Errorf("rail0: parse unsigned transaction: %w", err)
+	}
+
+	chainID, err := bigIntField("chain_id", u.ChainID)
+	if err != nil {
+		return nil, nil, err
+	}
+	value, err := bigIntField("value", u.Value)
+	if err != nil {
+		return nil, nil, err
+	}
+	tip, err := bigIntField("max_priority_fee_per_gas", u.MaxPriorityFeePerGas)
+	if err != nil {
+		return nil, nil, err
+	}
+	feeCap, err := bigIntField("max_fee_per_gas", u.MaxFeePerGas)
+	if err != nil {
+		return nil, nil, err
+	}
+	nonce, err := strconv.ParseUint(u.Nonce.String(), 10, 64)
+	if err != nil {
+		return nil, nil, fmt.Errorf("rail0: invalid nonce %q: %w", u.Nonce, err)
+	}
+	gas, err := strconv.ParseUint(u.GasLimit.String(), 10, 64)
+	if err != nil {
+		return nil, nil, fmt.Errorf("rail0: invalid gas_limit %q: %w", u.GasLimit, err)
+	}
+	if !common.IsHexAddress(u.To) {
+		return nil, nil, fmt.Errorf("rail0: invalid to address %q", u.To)
+	}
+	to := common.HexToAddress(u.To)
 
 	tx := types.NewTx(&types.DynamicFeeTx{
 		ChainID:   chainID,
@@ -91,16 +113,7 @@ func SignTransaction(unsignedJSON string, privateKey []byte) (string, error) {
 		Value:     value,
 		Data:      common.FromHex(u.Data),
 	})
-
-	signed, err := types.SignTx(tx, types.LatestSignerForChainID(chainID), privKey)
-	if err != nil {
-		return "", fmt.Errorf("rail0: sign transaction: %w", err)
-	}
-	raw, err := signed.MarshalBinary()
-	if err != nil {
-		return "", fmt.Errorf("rail0: encode signed transaction: %w", err)
-	}
-	return "0x" + hex.EncodeToString(raw), nil
+	return tx, types.LatestSignerForChainID(chainID), nil
 }
 
 // bigIntField parses a base-10 JSON number into a big.Int, preserving the full

@@ -3,6 +3,7 @@ package rail0
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/big"
 	"os"
 	"strings"
@@ -74,9 +75,7 @@ func unsignedFor(t *testing.T, op string, overrides map[string]any) string {
 		"max_priority_fee_per_gas": 1000000,
 		"max_fee_per_gas":          2000000000,
 	}
-	for k, v := range overrides {
-		fields[k] = v
-	}
+	maps.Copy(fields, overrides)
 	b, err := json.Marshal(fields)
 	if err != nil {
 		t.Fatal(err)
