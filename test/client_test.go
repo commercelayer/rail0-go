@@ -108,15 +108,6 @@ var mockCreateReq = rail0.CreatePaymentRequest{
 	Payee:   "0x2222222222222222222222222222222222222222",
 }
 
-var mockSig = struct {
-	V    int
-	R, S rail0.Bytes32
-}{
-	V: 27,
-	R: "0x1111111111111111111111111111111111111111111111111111111111111111",
-	S: "0x2222222222222222222222222222222222222222222222222222222222222222",
-}
-
 var mockCreatePaymentResp = map[string]any{
 	"id":                   "pay_123",
 	"contract_id":          "con_123",
@@ -915,7 +906,7 @@ func TestCloseDisputePrepare_PostsToCorrectURL(t *testing.T) {
 // of the body so the gateway records no reason (the zero bytes32).
 func TestDisputePrepares_OmitAMissingReason(t *testing.T) {
 	mt := &mockTransport{t: t}
-	for i := 0; i < 4; i++ {
+	for range 4 {
 		mt.push(jsonResp(200, mockPrepareResp))
 	}
 	client := newMockClient(t, mt)

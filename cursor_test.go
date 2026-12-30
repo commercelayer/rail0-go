@@ -38,7 +38,7 @@ func TestCursorPaging(t *testing.T) {
 
 	var payoutCursors []string
 	after := ""
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		page, err := c.Payouts.List(ctx, ListPayoutsParams{PerPage: 10, Cursor: true, After: after})
 		if err != nil {
 			t.Fatal(err)

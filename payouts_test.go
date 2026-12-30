@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -200,9 +201,7 @@ func (g *payoutGateway) server() *httptest.Server {
 		switch key {
 		case "POST /payouts/prepare":
 			p := map[string]any{}
-			for k, v := range g.payout {
-				p[k] = v
-			}
+			maps.Copy(p, g.payout)
 			p["unsigned_transaction"] = g.tx
 			w.WriteHeader(201)
 			_ = json.NewEncoder(w).Encode(p)
