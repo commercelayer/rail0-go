@@ -103,8 +103,95 @@ resp, _ := client.Payments.Create(ctx, rail0.CreatePaymentRequest{
 })
 ```
 
-The whole flow, both parties and every signature included, is in
-[`examples/01-authorize-and-capture`](examples/01-authorize-and-capture/main.go).
+### A full payment, buyer and merchant
+
+Each party has its own client and its own session: only the payer may create the payment,
+only the payee may authorize and capture it. Every on-chain operation is prepared by the
+gateway, checked and signed here, submitted, then waited for.
+
+```go
+// pay takes two signed-in clients: buyer with buyerKey, merchant with merchantKey.
+func pay(ctx context.Context, buyer, merchant *rail0.Client, buyerKey, merchantKey []byte) error {
+    const usdc, amount = "0x3600000000000000000000000000000000000000", "50.00"
+    payer, err := rail0.SignerAddress(buyerKey)
+    if err != nil {
+        return err
+    }
+    payee, err := rail0.SignerAddress(merchantKey)
+    if err != nil {
+        return err
+    }
+
+    // 1. The buyer creates the payment and signs it: nothing moves yet.
+    payment, err := buyer.Payments.Create(ctx, rail0.CreatePaymentRequest{
+        ChainID: 5042, // Arc; Arc Testnet is 5042002
+        Mode:    "authorize", Amount: amount, Token: usdc, Payer: payer, Payee: payee,
+    })
+    if err != nil {
+        return err
+    }
+    id := payment.Rail0Id
+    want, err := rail0.PayloadExpectationFor(payment, amount)
+    if err != nil {
+        return err
+    }
+    sig, err := rail0.SignSigningPayloadFor(payment.SigningPayload, buyerKey, want)
+    if err != nil {
+        return err
+    }
+    _, err = buyer.Payments.Sign(ctx, id, rail0.PayerSignatureRequest{Signature: rail0.PackSignature(sig)})
+    if err != nil {
+        return err
+    }
+
+    // 2. The merchant authorizes: the funds move to escrow.
+    tx, err := merchant.Payments.AuthorizePrepare(ctx, id)
+    if err != nil {
+        return err
+    }
+    raw, err := rail0.SignTransactionFor(tx.UnsignedTransaction, merchantKey,
+        rail0.TxExpectation{Payment: payment, Operation: "authorize"})
+    if err != nil {
+        return err
+    }
+    _, err = merchant.Payments.Authorize(ctx, id, rail0.SubmitTransactionRequest{SignedTransaction: raw})
+    if err != nil {
+        return err
+    }
+    settled, err := merchant.Payments.WaitUntilSettled(ctx, id)
+    if err != nil {
+        return err
+    }
+    if settled.Status != "authorized" { // settled is not successful
+        return fmt.Errorf("not authorized: %s", settled.LastErrorCode)
+    }
+
+    // 3. The merchant captures, all or in part: escrow to merchant.
+    tx, err = merchant.Payments.CapturePrepare(ctx, id, amount)
+    if err != nil {
+        return err
+    }
+    raw, err = rail0.SignTransactionFor(tx.UnsignedTransaction, merchantKey,
+        rail0.TxExpectation{Payment: payment, Operation: "capture", Amount: amount})
+    if err != nil {
+        return err
+    }
+    _, err = merchant.Payments.Capture(ctx, id, rail0.SubmitTransactionRequest{SignedTransaction: raw})
+    if err != nil {
+        return err
+    }
+    settled, err = merchant.Payments.WaitUntilSettled(ctx, id)
+    if err != nil {
+        return err
+    }
+    fmt.Println(settled.Status) // captured
+    return nil
+}
+```
+
+The same flow as a program is in
+[`examples/01-authorize-and-capture`](examples/01-authorize-and-capture/main.go). For a
+charge, a void, a release, a refund and a dispute see [Payments](#payments).
 
 Already hold a JWT? Seed it with the `Token` option (or `client.SetToken(jwt)` later),
 instead of running the SIWE flow:
