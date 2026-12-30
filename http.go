@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -165,9 +166,7 @@ func newHTTPClient(opts ClientOptions) *httpClient {
 		retryAfterCap = DefaultRetryAfterCap
 	}
 	headers := map[string]string{"Content-Type": "application/json"}
-	for k, v := range opts.Headers {
-		headers[k] = v
-	}
+	maps.Copy(headers, opts.Headers)
 	return &httpClient{
 		baseURL:       strings.TrimRight(opts.BaseURL, "/"),
 		headers:       headers,
@@ -582,7 +581,7 @@ func pathf(format string, segs ...string) string {
 func checkPathSegments(path string) error {
 	p, _, _ := strings.Cut(path, "?")
 	p, _, _ = strings.Cut(p, "#")
-	for _, seg := range strings.Split(strings.TrimPrefix(p, "/"), "/") {
+	for seg := range strings.SplitSeq(strings.TrimPrefix(p, "/"), "/") {
 		if seg == "" || seg == "." || seg == ".." {
 			return fmt.Errorf("rail0: invalid request path %q: empty, \".\" or \"..\" path segment (an id argument is empty or a dot segment)", p)
 		}

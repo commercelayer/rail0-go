@@ -359,7 +359,7 @@ func signSIWE(privateKey []byte, domain, nonce, statement string, chainID int) (
 		return "", "", fmt.Errorf("rail0: derive address: %w", err)
 	}
 
-	msg, err := siwe.InitMessage(domain, address, "https://"+domain, nonce, map[string]interface{}{
+	msg, err := siwe.InitMessage(domain, address, "https://"+domain, nonce, map[string]any{
 		"chainId":   chainID,
 		"statement": statement,
 	})
@@ -368,11 +368,7 @@ func signSIWE(privateKey []byte, domain, nonce, statement string, chainID int) (
 	}
 	message = msg.String()
 
-	signature, err = personalSign(privateKey, message)
-	if err != nil {
-		return "", "", fmt.Errorf("rail0: sign: %w", err)
-	}
-	return message, signature, nil
+	return message, personalSign(privateKey, message), nil
 }
 
 // privateKeyToEthAddress derives the EIP-55 checksummed Ethereum address.
@@ -404,7 +400,7 @@ func checksumAddress(b []byte) string {
 
 // personalSign signs a message with the Ethereum EIP-191 personal_sign prefix
 // and returns a 0x-prefixed hex signature (65 bytes: R || S || V, V in {27,28}).
-func personalSign(privateKey []byte, message string) (string, error) {
+func personalSign(privateKey []byte, message string) string {
 	prefixed := fmt.Sprintf("\x19Ethereum Signed Message:\n%d%s", len(message), message)
 	digest := keccak256([]byte(prefixed))
 
@@ -416,5 +412,5 @@ func personalSign(privateKey []byte, message string) (string, error) {
 	copy(sig[0:32], compact[1:33]) // r
 	copy(sig[32:64], compact[33:]) // s
 	sig[64] = compact[0]           // v
-	return "0x" + hex.EncodeToString(sig), nil
+	return "0x" + hex.EncodeToString(sig)
 }

@@ -206,18 +206,6 @@ func hashDomainSeparator(domain TokenDomain) []byte {
 	))
 }
 
-func hashStructTransfer(from, to Address, value, validAfter, validBefore *big.Int, nonce Bytes32) []byte {
-	return keccak256(concat(
-		transferTypehash,
-		encodeAddress(from),
-		encodeAddress(to),
-		encodeUint256(value),
-		encodeUint256(validAfter),
-		encodeUint256(validBefore),
-		encodeBytes32(nonce),
-	))
-}
-
 func buildDigest(domain TokenDomain, from, to Address, value, validAfter, validBefore *big.Int, nonce Bytes32) []byte {
 	return buildDigestWithTypehash(transferTypehash, domain, from, to, value, validAfter, validBefore, nonce)
 }

@@ -260,13 +260,3 @@ var errorHints = map[string]string{
 	"foreign_transfer_hash":            "that transaction is not this payout's transfer (sender, token, amount or destination differ) — report the hash of the transfer the payout prepared",
 	"invalid_transaction":              "the signed transaction could not be decoded — submit the raw signed bytes (0x…) of the prepared transfer",
 }
-
-// firstNonEmpty returns the first argument that isn't the empty string, or "".
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
-}

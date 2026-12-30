@@ -62,7 +62,7 @@ func TestThrottleDelay_GuessedWaitKeepsAFloorOfHalf(t *testing.T) {
 
 func TestThrottleDelay_DrawsItsOwnJitterAndNeverDipsBelowTheInstruction(t *testing.T) {
 	seen := map[time.Duration]bool{}
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		got := throttleDelay(10*time.Second, time.Second, time.Minute, 1, -1)
 		if got < 10*time.Second || got > 11*time.Second {
 			t.Fatalf("out of range: %v", got)

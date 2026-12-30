@@ -52,10 +52,7 @@ func throttleDelay(retryAfter, base, cap time.Duration, attempt int, jitter floa
 	if retryAfter > 0 {
 		// Honoured in full (clamped), plus a fraction of one base delay so aligned callers
 		// do not wake in lockstep.
-		wait := retryAfter
-		if wait > cap {
-			wait = cap
-		}
+		wait := min(retryAfter, cap)
 		return wait + time.Duration(jitter*float64(base))
 	}
 	// Equal jitter: half the delay fixed, half random — see the note above.

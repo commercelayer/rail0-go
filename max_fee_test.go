@@ -3,6 +3,7 @@ package rail0
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"math/big"
 	"strings"
 	"testing"
@@ -21,9 +22,7 @@ func TestMaxFeeWei(t *testing.T) {
 		want := payoutWant()
 		want.MaxFeeWei = limit
 		_, err := SignPayoutTransfer(unsignedTransfer(t, func(m map[string]any) {
-			for k, v := range fields {
-				m[k] = v
-			}
+			maps.Copy(m, fields)
 		}), key, want)
 		return err
 	}
