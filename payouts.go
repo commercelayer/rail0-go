@@ -609,10 +609,19 @@ func (e *PayoutSubmitError) Unwrap() error { return e.Err }
 // leaves the payout pending and signed — Resend it. A failed Submit is returned as a
 // *PayoutSubmitError, which names the payout to check.
 func (s *PayoutsService) SignAndSubmit(ctx context.Context, payout *Payout, privateKey []byte) (*Payout, error) {
-	return s.signAndSubmit(ctx, payout, privateKey, nil)
+	signer, err := NewKeySigner(privateKey)
+	if err != nil {
+		return nil, err
+	}
+	return s.SignAndSubmitWith(ctx, payout, signer)
 }
 
-func (s *PayoutsService) signAndSubmit(ctx context.Context, payout *Payout, privateKey []byte, maxFeeWei *big.Int) (*Payout, error) {
+// SignAndSubmitWith is SignAndSubmit for a key held elsewhere (see Signer).
+func (s *PayoutsService) SignAndSubmitWith(ctx context.Context, payout *Payout, signer Signer) (*Payout, error) {
+	return s.signAndSubmit(ctx, payout, signer, nil)
+}
+
+func (s *PayoutsService) signAndSubmit(ctx context.Context, payout *Payout, signer Signer, maxFeeWei *big.Int) (*Payout, error) {
 	if payout == nil {
 		return nil, errors.New("rail0: SignAndSubmit: payout is nil")
 	}
@@ -634,7 +643,7 @@ func (s *PayoutsService) signAndSubmit(ctx context.Context, payout *Payout, priv
 	}
 	want := PayoutTransferExpectationFor(dest, payout.Amount)
 	want.MaxFeeWei = maxFeeWei
-	signed, err := SignPayoutTransfer(payout.UnsignedTransaction, privateKey, want)
+	signed, err := SignPayoutTransferWith(ctx, payout.UnsignedTransaction, signer, want)
 	if err != nil {
 		return nil, err
 	}
@@ -661,8 +670,17 @@ func (s *PayoutsService) signAndSubmit(ctx context.Context, payout *Payout, priv
 // SUBMIT fails the transfer may have gone out: the error is a *PayoutSubmitError, and
 // calling PrepareAndSubmit again before checking its PayoutID can pay twice.
 func (s *PayoutsService) PrepareAndSubmit(ctx context.Context, req PreparePayoutRequest, privateKey []byte) (*Payout, error) {
-	// Fail on a bad key before the gateway builds anything.
-	if _, err := SignerAddress(privateKey); err != nil {
+	signer, err := NewKeySigner(privateKey)
+	if err != nil {
+		return nil, err
+	}
+	return s.PrepareAndSubmitWith(ctx, req, signer)
+}
+
+// PrepareAndSubmitWith is PrepareAndSubmit for a key held elsewhere (see Signer).
+func (s *PayoutsService) PrepareAndSubmitWith(ctx context.Context, req PreparePayoutRequest, signer Signer) (*Payout, error) {
+	// Fail on a bad signer before the gateway builds anything.
+	if _, err := addressOf(signer); err != nil {
 		return nil, err
 	}
 	payout, err := s.Prepare(ctx, req)
@@ -688,7 +706,7 @@ func (s *PayoutsService) PrepareAndSubmit(ctx context.Context, req PreparePayout
 			return nil, refuse("the prepared payout moves %s base units but you asked for %s (%s)", payout.Amount, req.Amount, units)
 		}
 	}
-	return s.signAndSubmit(ctx, payout, privateKey, req.MaxFeeWei)
+	return s.signAndSubmit(ctx, payout, signer, req.MaxFeeWei)
 }
 
 // expectedPayoutUnits scales the human amount the caller typed by the token's decimals,
